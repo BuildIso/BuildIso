@@ -18,7 +18,7 @@
 ---
 <a href="https://docs.buildiso.com/forum/AqER8_An">Why BuildIso changed the created_at in github.com/BuildIso/BuildIso?</a>
 # Big news
-## 3,100 downloads! v2027.3 coming soon (everytime big major updates) the week-end! Tell me your suggestions at BuildIso@proton.me! (LBA is now here in v2027.2!)
+## 3,100 downloads! v2027.3 coming soon (everytime big major updates) in few minutes! Tell me your suggestions at BuildIso@proton.me! (LBA is now here in v2027.2!)
 To avoid any confusion. Please say "BuildIso the ISO generator" when referring to the ISO generator, and "BuildIsoOrg" when referring to the GitHub organization. Generally, saying "BuildIso" refers to the GitHub organization and its website, not just the ISO generator. 
 # BuildIso
 No way! Iso generator?
