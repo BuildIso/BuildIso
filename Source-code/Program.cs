@@ -43,6 +43,8 @@ using System.Threading.Tasks;
 using System.Xml;
 using DiscUtils.Iso9660;
 using System.Reflection.Metadata;
+using System.Formats.Asn1;
+using System.Security.Cryptography.X509Certificates;
 
 enum BootImageType
 {
@@ -159,6 +161,8 @@ sealed record IsoBuilderOptions
     public string OvmfPath { get; init; } = string.Empty;
     public string InspectPath { get; init; } = string.Empty;
     public string VerifyIsoPath { get; init; } = string.Empty;
+    public string CompareIsoPath { get; init; } = string.Empty;
+    public string CompareIsoPath2 { get; init; } = string.Empty;
     public long MaxSizeMb { get; init; }
     public long MaxFileSizeMb { get; init; }
     public long SourceDateEpoch { get; init; } = -1;
@@ -185,7 +189,8 @@ sealed record IsoBuilderOptions
                jsonReportPath = string.Empty, configPath = string.Empty, profile = string.Empty,
                reportFormat = string.Empty, expectSha256 = string.Empty, collisionPolicy = string.Empty,
                cachePath = string.Empty, logPath = string.Empty, qemuPath = string.Empty,
-               ovmfPath = string.Empty, inspectPath = string.Empty, verifyIsoPath = string.Empty;
+               ovmfPath = string.Empty, inspectPath = string.Empty, verifyIsoPath = string.Empty,
+               compareIsoPath = string.Empty, compareIsoPath2 = string.Empty;
         bool uefi = false, secureBoot = false, silent = false, noPrompt = false,
              noSpinner = false, noProgress = false, biosOnly = false, uefiOnly = false,
              init = false, version = false, help = false, verbose = false, pluginsOff = false,
@@ -351,7 +356,7 @@ sealed record IsoBuilderOptions
                 case "--report-format":
                 {
                     string formatRaw = Next().Trim().ToLowerInvariant();
-                    if (formatRaw is "json" or "junit" or "sarif") reportFormat = formatRaw;
+                    if (formatRaw is "json" or "junit" or "sarif" or "html") reportFormat = formatRaw;
                     else if (!string.IsNullOrEmpty(formatRaw)) errors.Add($"Invalid value for --report-format: {formatRaw}");
                     break;
                 }
@@ -363,6 +368,10 @@ sealed record IsoBuilderOptions
                 case "--ovmf": ovmfPath = Next(); break;
                 case "--inspect": inspectPath = Next(); break;
                 case "--verify-iso": verifyIsoPath = Next(); break;
+                case "--compare":
+                    compareIsoPath = Next();
+                    compareIsoPath2 = Next();
+                    break;
                 case "--json-report": jsonReportPath = Next(); break;
                 case "--config": configPath = Next(); break;
                 case "-p": case "--project": project = Next(); break;
@@ -421,6 +430,8 @@ sealed record IsoBuilderOptions
             OvmfPath = ovmfPath,
             InspectPath = inspectPath,
             VerifyIsoPath = verifyIsoPath,
+            CompareIsoPath = compareIsoPath,
+            CompareIsoPath2 = compareIsoPath2,
             MaxSizeMb = maxSizeMb,
             MaxFileSizeMb = maxFileSizeMb,
             SourceDateEpoch = sourceDateEpoch,
@@ -734,7 +745,7 @@ static class OptionsValidator
         if (o.RequirePluginHash && o.PluginsOff) warnings.Add("--require-plugin-hash has no effect when plugins are disabled.");
         if (!string.IsNullOrEmpty(o.ExpectSha256) && !IsSha256(o.ExpectSha256)) errors.Add("--expect-sha256 must be a 64 character lowercase hexadecimal SHA-256 value.");
         if (!string.IsNullOrEmpty(o.ExpectSha256) && (o.DryRun || o.Check)) warnings.Add("--expect-sha256 is ignored in --dry-run and --check modes.");
-        if (!string.IsNullOrEmpty(o.ReportFormat) && !(o.ReportFormat is "json" or "junit" or "sarif")) errors.Add($"Invalid report format: {o.ReportFormat}");
+        if (!string.IsNullOrEmpty(o.ReportFormat) && !(o.ReportFormat is "json" or "junit" or "sarif" or "html")) errors.Add($"Invalid report format: {o.ReportFormat}");
         if (!string.IsNullOrEmpty(o.CollisionPolicy) && !(o.CollisionPolicy is "rename" or "fail" or "skip")) errors.Add($"Invalid collision policy: {o.CollisionPolicy}");
         if (o.SourceDateEpoch > 4_102_444_799L) errors.Add("--source-date-epoch is out of the supported range.");
         if (o.SourceDateEpoch >= 0 && !o.Reproducible) warnings.Add("--source-date-epoch has no effect without --reproducible.");
@@ -750,8 +761,14 @@ static class OptionsValidator
 
         if (!string.IsNullOrEmpty(o.InspectPath) && !string.IsNullOrEmpty(o.VerifyIsoPath))
             errors.Add("--inspect and --verify-iso cannot be used together.");
+        bool compareRequested = !string.IsNullOrEmpty(o.CompareIsoPath) || !string.IsNullOrEmpty(o.CompareIsoPath2);
+        if (compareRequested && (string.IsNullOrEmpty(o.CompareIsoPath) || string.IsNullOrEmpty(o.CompareIsoPath2)))
+            errors.Add("--compare requires two ISO image paths.");
+        if (compareRequested && (!string.IsNullOrEmpty(o.InspectPath) || !string.IsNullOrEmpty(o.VerifyIsoPath)))
+            errors.Add("--compare cannot be used together with --inspect or --verify-iso.");
     }
 }
+
 sealed class PathComparer : IEqualityComparer<string>
 {
     public static readonly PathComparer Instance = new();
@@ -1280,9 +1297,10 @@ sealed class PluginManager
     public void OnStepExecuting(BuildContext ctx, IBuildStep step) => Dispatch(ctx, nameof(OnStepExecuting), p => p.OnStepExecuting(ctx, step));
     public void OnStepExecuted(BuildContext ctx, IBuildStep step) => Dispatch(ctx, nameof(OnStepExecuted), p => p.OnStepExecuted(ctx, step));
 }
+
 sealed class BuildPaths
 {
-    public const string AppVersion = "2027.2";
+    public const string AppVersion = "2027.3";
     public const string BootBinFilename = "boot.bin";
     public const string EfiImgFilename = "efiboot.img";
     public const string PluginsDirName = "plugins";
@@ -1370,9 +1388,10 @@ sealed class PreflightIssue
     public string Hint { get; init; } = string.Empty;
 }
 
-sealed class BootTestResult
+sealed record BootTestResult
 {
     public string Mode { get; init; } = string.Empty;
+    public string Status { get; init; } = "failed";
     public bool Passed { get; init; }
     public string Message { get; init; } = string.Empty;
     public double Seconds { get; init; }
@@ -1807,13 +1826,14 @@ sealed class StepValidateBoot : IBuildStep
             string efiBoot = Path.Combine(cfg.IsoDir, "EFI", "BOOT", "BOOTX64.EFI");
             if (File.Exists(efiBoot))
             {
-                if (!PeInspector.TryInspect(efiBoot, out bool signed, out ushort machine))
+                if (!PeInspector.TryInspect(efiBoot, out _, out ushort machine))
+                {
                     ctx.Logger.Warn("EFI/BOOT/BOOTX64.EFI is not a valid PE image.");
+                }
                 else
                 {
-                    if (!signed) ctx.Logger.Warn("EFI/BOOT/BOOTX64.EFI carries no Authenticode signature; Secure Boot firmware will refuse it.");
-                    else ctx.Logger.Log("EFI/BOOT/BOOTX64.EFI carries an Authenticode signature entry.");
                     if (machine != 0x8664) ctx.Logger.Warn($"EFI/BOOT/BOOTX64.EFI targets machine type 0x{machine:X4}, not x64.");
+                    ReportAuthenticode(ctx, AuthenticodeVerifier.Verify(efiBoot, ctx.CancellationToken));
                 }
             }
         }
@@ -1823,6 +1843,57 @@ sealed class StepValidateBoot : IBuildStep
             string prioNote = $"Both BIOS and UEFI boot images configured. Boot priority: {cfg.BootPriority}.";
             ctx.Logger.Log(prioNote);
         }
+    }
+
+    static void ReportAuthenticode(BuildContext ctx, AuthenticodeResult auth)
+    {
+        const string file = "EFI/BOOT/BOOTX64.EFI";
+
+        if (!auth.InspectionSupported)
+        {
+            ctx.Logger.Warn($"Secure Boot validation for {file} is unsupported: {auth.Message}");
+            return;
+        }
+
+        if (!auth.PeStructureValid)
+        {
+            ctx.State.Fail($"{file} has an invalid PE/COFF structure: {auth.Message}");
+            return;
+        }
+
+        if (!auth.HasSignature)
+        {
+            ctx.Logger.Warn($"{file} carries no Authenticode signature; Secure Boot firmware will refuse it.");
+            return;
+        }
+
+        if (!auth.StructureValid)
+        {
+            ctx.State.Fail($"{file} carries a malformed Authenticode signature: {auth.Message}");
+            return;
+        }
+
+        if (!auth.ImageDigestMatches)
+        {
+            ctx.State.Fail($"{file}: the Authenticode digest does not match the image content (the file changed after signing).");
+            return;
+        }
+
+        if (!auth.SignatureCheckable)
+        {
+            ctx.Logger.Warn($"{file}: the image digest matches but the signature could not be verified cryptographically: {auth.Message}");
+            return;
+        }
+
+        if (!auth.SignatureVerified)
+        {
+            ctx.State.Fail($"{file}: the Authenticode signature is not cryptographically valid: {auth.Message}");
+            return;
+        }
+
+        if (auth.TrustValidated && !auth.TrustTrusted)
+            ctx.Logger.Warn($"{file}: the signature is cryptographically valid, but the signer does not chain to a trusted certificate on this system: {auth.TrustMessage}");
+        ctx.Logger.Log($"{file}: Authenticode digest and signature verified (signer: {auth.Signer}). System certificate chain: {(auth.TrustTrusted ? "trusted" : "not trusted or unavailable")}. Firmware db and MOK trust are not available for validation.");
     }
 
     static void RecordHash(BuildContext ctx, string label, string path)
@@ -2094,14 +2165,22 @@ sealed class StepBootTest : IBuildStep
         if (cfg.BiosEnabled) modes.Add(("BIOS", null));
         if (cfg.IncludeUefi)
         {
-            if (!string.IsNullOrEmpty(opts.OvmfPath) && File.Exists(opts.OvmfPath)) modes.Add(("UEFI", opts.OvmfPath));
-            else ctx.Logger.Warn("UEFI boot test skipped: no valid --ovmf firmware image.");
+            if (!string.IsNullOrEmpty(opts.OvmfPath) && File.Exists(opts.OvmfPath) && new FileInfo(opts.OvmfPath).Length > 0)
+                modes.Add(("UEFI", opts.OvmfPath));
+            else
+            {
+                const string message = "No usable OVMF firmware image was supplied.";
+                ctx.State.BootTests.Add(new BootTestResult { Mode = "UEFI", Status = "skipped", Passed = false, Message = message });
+                ctx.Logger.Warn($"UEFI boot test skipped: {message}");
+                if (!opts.Silent) ctx.Ui.WriteLine($"Boot test (UEFI): skipped - {message}");
+            }
         }
 
         foreach (var (mode, firmware) in modes)
         {
             if (!opts.Silent) ctx.Ui.WriteLine($"Boot test ({mode}): running QEMU for up to {timeout} s...");
             BootTestResult result = BootTester.Run(ctx, mode, qemu, firmware, timeout);
+            result = result with { Status = result.Passed ? "passed" : "failed" };
             ctx.State.BootTests.Add(result);
             if (result.Passed) ctx.Logger.Log($"Boot test {mode} passed: {result.Message}");
             else ctx.Logger.Error($"Boot test {mode} failed: {result.Message}");
@@ -2112,6 +2191,13 @@ sealed class StepBootTest : IBuildStep
                 ctx.State.FailValidation($"Boot test failed ({mode}): {result.Message}");
                 return;
             }
+        }
+
+        BootTestResult? skipped = ctx.State.BootTests.FirstOrDefault(t => t.Status == "skipped");
+        if (skipped != null)
+        {
+            ctx.State.BootTestFailed = true;
+            ctx.State.FailValidation($"Boot test incomplete ({skipped.Mode} skipped): {skipped.Message}");
         }
     }
 }
@@ -2191,6 +2277,7 @@ sealed class StepFinalize : IBuildStep
         ctx.Logger.Log("Build completed successfully.");
     }
 }
+
 sealed class ConsoleUI
 {
     readonly object _lock;
@@ -2796,6 +2883,7 @@ static class BootCatalogPatcher
         logger.Log($"El Torito boot catalog rewritten at sector {catalog.Lba}.");
     }
 }
+
 sealed class IsoFileEntry
 {
     public string Path { get; init; } = string.Empty;
@@ -2806,6 +2894,7 @@ sealed class IsoFileEntry
     public bool IsDirectory { get; init; }
     public bool IsMultiExtent { get; init; }
     public byte Flags { get; init; }
+    public IReadOnlyList<(long Lba, long Length)> Extents { get; init; } = Array.Empty<(long Lba, long Length)>();
 }
 
 sealed class IsoVolumeDescriptor
@@ -2839,15 +2928,25 @@ sealed class IsoBootCatalog
 sealed class IsoExtentStream : Stream
 {
     readonly IsoLbaReader _reader;
-    readonly long _start;
+    readonly (long Start, long Length)[] _segments;
+    readonly long[] _offsets;
     readonly long _length;
     long _position;
 
-    public IsoExtentStream(IsoLbaReader reader, long startByte, long length)
+    public IsoExtentStream(IsoLbaReader reader, IEnumerable<(long StartByte, long Length)> segments)
     {
         _reader = reader;
-        _start = startByte;
-        _length = length;
+        _segments = segments.Where(s => s.Length > 0).Select(s => (Start: s.StartByte, Length: s.Length)).ToArray();
+        _offsets = new long[_segments.Length];
+        long total = 0;
+        for (int i = 0; i < _segments.Length; i++)
+        {
+            _offsets[i] = total;
+            if (_segments[i].Length > long.MaxValue - total)
+                throw new InvalidDataException("The combined file extents are too large to represent.");
+            total += _segments[i].Length;
+        }
+        _length = total;
     }
 
     public override bool CanRead => true;
@@ -2867,27 +2966,53 @@ sealed class IsoExtentStream : Stream
 
     public override void Flush() { }
 
+    int FindSegment(long position)
+    {
+        int lo = 0;
+        int hi = _segments.Length - 1;
+        while (lo < hi)
+        {
+            int mid = (lo + hi + 1) / 2;
+            if (_offsets[mid] <= position) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo;
+    }
+
     public override int Read(byte[] buffer, int offset, int count)
     {
         if (buffer == null) throw new ArgumentNullException(nameof(buffer));
-        if (offset < 0 || count < 0 || offset + count > buffer.Length) throw new ArgumentOutOfRangeException(nameof(count));
-        long remaining = _length - _position;
-        if (remaining <= 0 || count == 0) return 0;
-        int toRead = (int)Math.Min(remaining, count);
-        int read = _reader.ReadAt(_start + _position, buffer, offset, toRead);
-        _position += read;
-        return read;
+        if (offset < 0 || count < 0 || offset > buffer.Length - count) throw new ArgumentOutOfRangeException(nameof(count));
+
+        int total = 0;
+        while (total < count && _position < _length)
+        {
+            int index = FindSegment(_position);
+            long within = _position - _offsets[index];
+            long available = _segments[index].Length - within;
+            int toRead = (int)Math.Min(available, count - total);
+            int read = _reader.ReadAt(_segments[index].Start + within, buffer, offset + total, toRead);
+            if (read <= 0) break;
+            total += read;
+            _position += read;
+        }
+        return total;
     }
 
     public override long Seek(long offset, SeekOrigin origin)
     {
-        long target = origin switch
+        long target;
+        try
         {
-            SeekOrigin.Begin => offset,
-            SeekOrigin.Current => _position + offset,
-            SeekOrigin.End => _length + offset,
-            _ => throw new ArgumentOutOfRangeException(nameof(origin))
-        };
+            target = origin switch
+            {
+                SeekOrigin.Begin => offset,
+                SeekOrigin.Current => checked(_position + offset),
+                SeekOrigin.End => checked(_length + offset),
+                _ => throw new ArgumentOutOfRangeException(nameof(origin))
+            };
+        }
+        catch (OverflowException ex) { throw new IOException("The requested extent seek is out of range.", ex); }
         if (target < 0) throw new IOException("Attempt to seek before the beginning of the extent.");
         _position = target;
         return _position;
@@ -2945,6 +3070,12 @@ sealed class IsoLbaReader : IDisposable
     public int ReadAt(long byteOffset, byte[] buffer, int offset, int count)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(IsoLbaReader));
+        ArgumentNullException.ThrowIfNull(buffer);
+        if (byteOffset < 0) throw new ArgumentOutOfRangeException(nameof(byteOffset));
+        if (offset < 0 || count < 0 || offset > buffer.Length - count)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        if (byteOffset > _stream.Length) throw new InvalidDataException("The requested byte offset is beyond the end of the image.");
+        if (count > _stream.Length - byteOffset) throw new InvalidDataException("The requested read extends beyond the end of the image.");
         lock (_gate)
         {
             _stream.Seek(byteOffset, SeekOrigin.Begin);
@@ -2964,28 +3095,36 @@ sealed class IsoLbaReader : IDisposable
     public byte[] ReadSectors(long lba, long count)
     {
         if (lba < 0 || count <= 0) throw new InvalidDataException($"Invalid sector range (LBA {lba}, count {count}).");
+        if (lba > long.MaxValue / SectorSize || count > long.MaxValue / SectorSize)
+            throw new InvalidDataException("Sector range overflows the supported image offsets.");
         long bytes = count * SectorSize;
         if (bytes > int.MaxValue) throw new InvalidDataException("Sector range is too large to read at once.");
-        if (lba * SectorSize >= _stream.Length) throw new InvalidDataException($"LBA {lba} is beyond the end of the image.");
-        byte[] buffer = new byte[bytes];
-        ReadAt(lba * SectorSize, buffer, 0, (int)bytes);
+        long start = lba * SectorSize;
+        if (start > _stream.Length || bytes > _stream.Length - start) throw new InvalidDataException($"Sector range (LBA {lba}, count {count}) extends beyond the end of the image.");
+        byte[] buffer = new byte[(int)bytes];
+        int read = ReadAt(lba * SectorSize, buffer, 0, (int)bytes);
+        if (read != (int)bytes) throw new InvalidDataException($"Short read at LBA {lba}: expected {bytes} bytes, got {read}.");
         return buffer;
     }
 
     public byte[] ReadBytes(long lba, long offset, int count)
     {
-        if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
-        long start = lba * SectorSize + offset;
-        if (start < 0 || start >= _stream.Length) throw new InvalidDataException($"Byte offset {start} is beyond the end of the image.");
+        if (lba < 0 || offset < 0 || count < 0) throw new InvalidDataException("The requested byte range is invalid.");
+        if (lba > long.MaxValue / SectorSize) throw new InvalidDataException("The requested byte offset overflows the supported image offsets.");
+        long baseOffset = lba * SectorSize;
+        if (offset > long.MaxValue - baseOffset) throw new InvalidDataException("The requested byte offset overflows the supported image offsets.");
+        long start = baseOffset + offset;
+        if (start > _stream.Length || count > _stream.Length - start) throw new InvalidDataException($"Byte range at offset {start} extends beyond the end of the image.");
         byte[] buffer = new byte[count];
         int read = ReadAt(start, buffer, 0, count);
-        if (read < count) Array.Resize(ref buffer, read);
+        if (read != count) throw new InvalidDataException($"Short read at byte offset {start}: expected {count} bytes, got {read}.");
         return buffer;
     }
 
     public byte[] ReadExtent(long lba, long length)
     {
-        long sectors = (length + SectorSize - 1) / SectorSize;
+        if (lba < 0 || length < 0) throw new InvalidDataException("The requested extent is invalid.");
+        long sectors = length / SectorSize + (length % SectorSize == 0 ? 0 : 1);
         if (sectors <= 0) sectors = 1;
         return ReadSectors(lba, sectors);
     }
@@ -3039,7 +3178,8 @@ sealed class IsoLbaReader : IDisposable
                 pos = (pos / SectorSize + 1) * SectorSize;
                 continue;
             }
-            if (len < 34 || pos + len > data.Length) throw new InvalidDataException($"Corrupt directory record at offset {pos}.");
+            if (len < 34 || len > end - pos || len > SectorSize - (pos % SectorSize))
+                throw new InvalidDataException($"Corrupt directory record at offset {pos}.");
             yield return pos;
             pos += len;
         }
@@ -3060,6 +3200,31 @@ sealed class IsoLbaReader : IDisposable
         return name;
     }
 
+    static IsoFileEntry CreateEntry(string path, string name, List<(long Lba, long Length)> extents, bool isDirectory, byte flags)
+    {
+        long total = 0;
+        foreach (var extent in extents)
+        {
+            if (extent.Lba < 0 || extent.Length < 0 || extent.Length > long.MaxValue - total)
+                throw new InvalidDataException($"Invalid or oversized extent in directory entry '{path}'.");
+            total += extent.Length;
+        }
+        if (extents.Count == 0) throw new InvalidDataException($"Directory entry '{path}' has no data extent.");
+
+        return new IsoFileEntry
+        {
+            Path = path,
+            Name = name,
+            ExtentLba = extents[0].Lba,
+            DataLba = extents[0].Lba,
+            Length = total,
+            IsDirectory = isDirectory,
+            IsMultiExtent = extents.Count > 1,
+            Flags = flags,
+            Extents = extents
+        };
+    }
+
     List<IsoFileEntry> ReadDirectory(long extentLba, long length, string parentPath, bool joliet)
     {
         var result = new List<IsoFileEntry>();
@@ -3067,30 +3232,55 @@ sealed class IsoLbaReader : IDisposable
         if (length > MaxDirectoryBytes) throw new InvalidDataException("Directory extent is unreasonably large.");
 
         byte[] data = ReadExtent(extentLba, length);
+        List<(long Lba, long Length)>? pending = null;
+        string pendingName = string.Empty;
+        string pendingPath = string.Empty;
+        byte pendingFlags = 0;
+
         foreach (int pos in EnumerateRecordOffsets(data, length))
         {
             byte extAttr = data[pos + 1];
             long extent = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 2, 4));
             long dataLength = BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos + 10, 4));
             byte flags = data[pos + 25];
+            int recordLength = data[pos];
             int nameLength = data[pos + 32];
-            if (33 + nameLength > data[pos]) throw new InvalidDataException($"Corrupt directory record name at offset {pos}.");
+            if (nameLength == 0 || 33 + nameLength > recordLength)
+                throw new InvalidDataException($"Corrupt directory record name at offset {pos}.");
             if (nameLength == 1 && (data[pos + 33] == 0 || data[pos + 33] == 1)) continue;
+            if (joliet && (nameLength & 1) != 0)
+                throw new InvalidDataException($"Corrupt Joliet directory record name at offset {pos}.");
 
             bool isDirectory = (flags & 0x02) != 0;
             string name = DecodeName(data, pos + 33, nameLength, joliet, isDirectory);
-            result.Add(new IsoFileEntry
+            string path = parentPath.Length == 0 ? name : parentPath + "/" + name;
+            var segment = (Lba: extent + extAttr, Length: dataLength);
+            bool more = (flags & 0x80) != 0;
+
+            if (pending != null)
             {
-                Path = parentPath.Length == 0 ? name : parentPath + "/" + name,
-                Name = name,
-                ExtentLba = extent,
-                DataLba = extent + extAttr,
-                Length = dataLength,
-                IsDirectory = isDirectory,
-                IsMultiExtent = (flags & 0x80) != 0,
-                Flags = flags
-            });
+                if (!string.Equals(path, pendingPath, StringComparison.Ordinal) || isDirectory)
+                    throw new InvalidDataException($"Multi-extent file '{pendingPath}' has an inconsistent continuation record.");
+                pending.Add(segment);
+                if (more) continue;
+                result.Add(CreateEntry(pendingPath, pendingName, pending, false, pendingFlags));
+                pending = null;
+                continue;
+            }
+
+            if (more && !isDirectory)
+            {
+                pending = new List<(long Lba, long Length)> { segment };
+                pendingName = name;
+                pendingPath = path;
+                pendingFlags = flags;
+                continue;
+            }
+
+            result.Add(CreateEntry(path, name, new List<(long Lba, long Length)> { segment }, isDirectory, flags));
         }
+
+        if (pending != null) throw new InvalidDataException("A multi-extent file is missing its final directory record.");
         return result;
     }
 
@@ -3098,7 +3288,7 @@ sealed class IsoLbaReader : IDisposable
     {
         IsoVolumeDescriptor? tree = joliet ? _joliet : _primary;
         if (tree == null) throw new InvalidDataException("The requested directory tree does not exist.");
-        long lba = BinaryPrimitives.ReadUInt32LittleEndian(tree.Data.AsSpan(156 + 2, 4));
+        long lba = BinaryPrimitives.ReadUInt32LittleEndian(tree.Data.AsSpan(156 + 2, 4)) + tree.Data[156 + 1];
         long length = BinaryPrimitives.ReadUInt32LittleEndian(tree.Data.AsSpan(156 + 10, 4));
         return (lba, length);
     }
@@ -3122,7 +3312,7 @@ sealed class IsoLbaReader : IDisposable
                 result.Add(entry);
                 if (!entry.IsDirectory) continue;
                 if (depth + 1 > MaxDepth) throw new InvalidDataException("Directory nesting is too deep.");
-                if (visited.Add(entry.ExtentLba)) queue.Enqueue((entry.ExtentLba, entry.Length, entry.Path, depth + 1));
+                if (visited.Add(entry.DataLba)) queue.Enqueue((entry.DataLba, entry.Length, entry.Path, depth + 1));
             }
         }
         return result;
@@ -3160,11 +3350,22 @@ sealed class IsoLbaReader : IDisposable
     public Stream OpenRead(IsoFileEntry entry)
     {
         if (entry.IsDirectory) throw new InvalidOperationException("Cannot open a directory as a file.");
-        if (entry.IsMultiExtent) throw new NotSupportedException("Multi-extent files are not supported.");
-        long start = entry.DataLba * SectorSize;
-        if (start < 0 || start + entry.Length > _stream.Length)
-            throw new InvalidDataException($"File extent of '{entry.Path}' lies outside of the image.");
-        return new IsoExtentStream(this, start, entry.Length);
+
+        IReadOnlyList<(long Lba, long Length)> extents;
+        if (entry.Extents.Count > 0) extents = entry.Extents;
+        else extents = new List<(long Lba, long Length)> { (entry.DataLba, entry.Length) };
+
+        var segments = new List<(long StartByte, long Length)>();
+        foreach (var extent in extents)
+        {
+            if (extent.Lba < 0 || extent.Lba > long.MaxValue / SectorSize || extent.Length < 0)
+                throw new InvalidDataException($"File extent of '{entry.Path}' has an invalid offset or length.");
+            long start = extent.Lba * SectorSize;
+            if (start > _stream.Length || extent.Length > _stream.Length - start)
+                throw new InvalidDataException($"File extent of '{entry.Path}' lies outside of the image.");
+            segments.Add((start, extent.Length));
+        }
+        return new IsoExtentStream(this, segments);
     }
 
     public IsoBootCatalog? ReadBootCatalog()
@@ -3304,7 +3505,7 @@ static class IsoTimestampNormalizer
             if (joliet && !reader.HasJoliet) continue;
             var extents = new List<(long Lba, long Length)> { reader.GetRootExtent(joliet) };
             foreach (IsoFileEntry entry in reader.ReadTree(joliet))
-                if (entry.IsDirectory) extents.Add((entry.ExtentLba, entry.Length));
+                if (entry.IsDirectory) extents.Add((entry.DataLba, entry.Length));
 
             foreach (var (lba, length) in extents)
             {
@@ -3443,6 +3644,22 @@ static class IsoVerifier
     public static void VerifyFiles(IsoLbaReader reader, FileInventory inv, string extraEfiIsoPath, IsoVerificationReport report, CancellationToken ct, BuildLogger logger)
     {
         Dictionary<string, IsoFileEntry> index = reader.GetFileIndex();
+        IReadOnlyList<IsoFileEntry> entries = reader.ReadAllEntries();
+        var groups = entries.GroupBy(e => IsoLbaReader.NormalizeKey(e.Path), StringComparer.Ordinal);
+        foreach (var group in groups.Where(g => g.Count() > 1))
+            report.AddFailure($"Duplicate ISO path: {group.First().Path} ({group.Count()} directory records).");
+
+        var directories = new HashSet<string>(entries.Where(e => e.IsDirectory)
+            .Select(e => IsoLbaReader.NormalizeKey(e.Path)), StringComparer.Ordinal);
+        foreach (IsoFileEntry entry in entries)
+        {
+            int separator = entry.Path.LastIndexOf('/');
+            if (separator <= 0) continue;
+            string parentPath = entry.Path[..separator];
+            if (!directories.Contains(IsoLbaReader.NormalizeKey(parentPath)))
+                report.AddFailure($"Inconsistent directory entry: '{entry.Path}' has no parent directory record for '{parentPath}'.");
+        }
+
         var expected = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (InventoryEntry file in inv.Files)
@@ -3461,9 +3678,13 @@ static class IsoVerifier
             report.FilesChecked++;
             report.TotalBytes += file.Size;
 
-            if (isoEntry.IsMultiExtent)
+            try
             {
-                report.Warnings.Add($"Multi-extent file cannot be size-checked: {file.IsoPath}");
+                using Stream validated = reader.OpenRead(isoEntry);
+            }
+            catch (Exception ex)
+            {
+                report.AddFailure($"Invalid extent for {file.IsoPath}: {ex.Message}");
                 continue;
             }
 
@@ -3484,7 +3705,7 @@ static class IsoVerifier
         Dictionary<string, IsoFileEntry> index = reader.GetFileIndex();
         var pairs = new List<(InventoryEntry File, IsoFileEntry Iso)>();
         foreach (InventoryEntry file in inv.Files)
-            if (index.TryGetValue(IsoLbaReader.NormalizeKey(file.IsoPath), out IsoFileEntry? isoEntry) && !isoEntry.IsMultiExtent)
+            if (index.TryGetValue(IsoLbaReader.NormalizeKey(file.IsoPath), out IsoFileEntry? isoEntry))
                 pairs.Add((file, isoEntry));
 
         pairs.Sort((a, b) => a.Iso.DataLba.CompareTo(b.Iso.DataLba));
@@ -3524,18 +3745,121 @@ static class ManifestFile
 {
     static readonly Regex LinePattern = new(@"^([0-9a-fA-F]{64})\s+(\d+)\s+(.+)$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    public static List<(string Sha256, long Size, string Path)> Parse(string path)
+    public static List<(string Sha256, long Size, string Path)> Parse(string path, List<string> errors)
     {
         var result = new List<(string, long, string)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int lineNumber = 0;
+
         foreach (string line in File.ReadLines(path, Encoding.UTF8))
         {
-            if (line.Length == 0 || line[0] == '#') continue;
+            lineNumber++;
+            if (line.Trim().Length == 0 || line[0] == '#') continue;
+
             Match m = LinePattern.Match(line.TrimEnd());
-            if (!m.Success) continue;
-            if (!long.TryParse(m.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long size)) continue;
-            result.Add((m.Groups[1].Value.ToLowerInvariant(), size, m.Groups[3].Value.Trim()));
+            if (!m.Success)
+            {
+                errors.Add($"malformed line {lineNumber}.");
+                continue;
+            }
+
+            if (!long.TryParse(m.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long size))
+            {
+                errors.Add($"invalid size on line {lineNumber}.");
+                continue;
+            }
+
+            string entryPath = m.Groups[3].Value.Trim();
+            if (!seen.Add(IsoLbaReader.NormalizeKey(entryPath)))
+            {
+                errors.Add($"duplicate entry on line {lineNumber}: {entryPath}");
+                continue;
+            }
+
+            result.Add((m.Groups[1].Value.ToLowerInvariant(), size, entryPath));
         }
         return result;
+    }
+}
+
+sealed record IsoComparisonItem(string Status, string Path, long? LeftSize, long? RightSize, string LeftSha256, string RightSha256);
+
+sealed class IsoComparisonReport
+{
+    public List<IsoComparisonItem> Added { get; } = new();
+    public List<IsoComparisonItem> Removed { get; } = new();
+    public List<IsoComparisonItem> Modified { get; } = new();
+    public int Unchanged { get; set; }
+}
+
+sealed record IsoBrowseEntry(string Path, bool IsDirectory, long Size, byte Flags, int ExtentCount, long FirstExtentLba);
+
+static class IsoExplorer
+{
+    public static IReadOnlyList<IsoBrowseEntry> Browse(IsoLbaReader reader)
+    {
+        return reader.ReadAllEntries()
+            .OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(e => e.Path, StringComparer.Ordinal)
+            .Select(e => new IsoBrowseEntry(e.Path, e.IsDirectory, e.Length, e.Flags, e.Extents.Count, e.DataLba))
+            .ToArray();
+    }
+
+    public static void Display(IReadOnlyList<IsoBrowseEntry> entries, ConsoleUI ui)
+    {
+        ui.WriteLine("Path                                      Type       Size         Extents  LBA    Flags");
+        ui.WriteLine("--------------------------------------------------------------------------------------");
+        foreach (IsoBrowseEntry entry in entries)
+        {
+            string path = entry.Path.Length > 40 ? "..." + entry.Path[^37..] : entry.Path;
+            ui.WriteLine($"{path,-40} {(entry.IsDirectory ? "directory" : "file"),-10} {TextSanitizer.FormatBytes(entry.Size),-12} {entry.ExtentCount,7} {entry.FirstExtentLba,6} 0x{entry.Flags:X2}");
+        }
+    }
+}
+
+static class IsoComparator
+{
+    public static IsoComparisonReport Compare(string leftPath, string rightPath, CancellationToken ct)
+    {
+        using IsoLbaReader left = IsoLbaReader.Open(leftPath);
+        using IsoLbaReader right = IsoLbaReader.Open(rightPath);
+        Dictionary<string, IsoFileEntry> leftFiles = BuildIndex(left);
+        Dictionary<string, IsoFileEntry> rightFiles = BuildIndex(right);
+        var report = new IsoComparisonReport();
+
+        foreach (string key in leftFiles.Keys.Union(rightFiles.Keys, StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            bool hasLeft = leftFiles.TryGetValue(key, out IsoFileEntry? leftEntry);
+            bool hasRight = rightFiles.TryGetValue(key, out IsoFileEntry? rightEntry);
+            string leftHash = hasLeft ? HashFile(left, leftEntry!, ct) : string.Empty;
+            string rightHash = hasRight ? HashFile(right, rightEntry!, ct) : string.Empty;
+
+            if (!hasLeft)
+                report.Added.Add(new IsoComparisonItem("added", rightEntry!.Path, null, rightEntry.Length, string.Empty, rightHash));
+            else if (!hasRight)
+                report.Removed.Add(new IsoComparisonItem("removed", leftEntry!.Path, leftEntry.Length, null, leftHash, string.Empty));
+            else if (leftEntry!.Length != rightEntry!.Length || !string.Equals(leftHash, rightHash, StringComparison.Ordinal))
+                report.Modified.Add(new IsoComparisonItem("modified", rightEntry.Path, leftEntry.Length, rightEntry.Length, leftHash, rightHash));
+            else
+                report.Unchanged++;
+        }
+
+        return report;
+    }
+
+    static Dictionary<string, IsoFileEntry> BuildIndex(IsoLbaReader reader)
+    {
+        IReadOnlyList<IsoFileEntry> files = reader.ReadAllEntries().Where(e => !e.IsDirectory).ToArray();
+        var duplicate = files.GroupBy(e => IsoLbaReader.NormalizeKey(e.Path), StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
+        if (duplicate != null) throw new InvalidDataException($"ISO contains duplicate file path '{duplicate.First().Path}'.");
+        return files.ToDictionary(e => IsoLbaReader.NormalizeKey(e.Path), StringComparer.Ordinal);
+    }
+
+    static string HashFile(IsoLbaReader reader, IsoFileEntry entry, CancellationToken ct)
+    {
+        using Stream stream = reader.OpenRead(entry);
+        return FileHasher.ComputeSha256(stream, ct);
     }
 }
 
@@ -3555,12 +3879,13 @@ static class IsoTools
             ui.WriteLine($"Joliet          : {(reader.HasJoliet ? "yes" : "no")}");
             ui.WriteLine($"Descriptors     : {string.Join(", ", reader.Descriptors.Select(d => $"type {d.Type}@{d.Lba}"))}");
 
-            IReadOnlyList<IsoFileEntry> entries = reader.ReadAllEntries();
+            IReadOnlyList<IsoBrowseEntry> entries = IsoExplorer.Browse(reader);
             int files = entries.Count(e => !e.IsDirectory);
             int dirs = entries.Count - files;
-            long bytes = entries.Where(e => !e.IsDirectory).Sum(e => e.Length);
+            long bytes = entries.Where(e => !e.IsDirectory).Sum(e => e.Size);
             ui.WriteLine($"Directories     : {dirs}");
             ui.WriteLine($"Files           : {files} ({TextSanitizer.FormatBytes(bytes)})");
+            IsoExplorer.Display(entries, ui);
 
             IsoBootCatalog? catalog = reader.ReadBootCatalog();
             if (catalog == null) ui.WriteLine("Boot catalog    : none");
@@ -3583,6 +3908,35 @@ static class IsoTools
         }
     }
 
+    public static int Compare(string leftPath, string rightPath, ConsoleUI ui, CancellationToken ct)
+    {
+        try
+        {
+            if (!File.Exists(leftPath)) { ui.Error($"Error: ISO file not found: {leftPath}"); return ExitCodes.Error; }
+            if (!File.Exists(rightPath)) { ui.Error($"Error: ISO file not found: {rightPath}"); return ExitCodes.Error; }
+
+            IsoComparisonReport report = IsoComparator.Compare(leftPath, rightPath, ct);
+            ui.WriteLine($"ISO comparison: {Path.GetFullPath(leftPath)} -> {Path.GetFullPath(rightPath)}");
+            ui.WriteLine($"Added: {report.Added.Count}, removed: {report.Removed.Count}, modified: {report.Modified.Count}, unchanged: {report.Unchanged}");
+            foreach (IsoComparisonItem item in report.Added.Concat(report.Removed).Concat(report.Modified))
+            {
+                string sizes = item.LeftSize.HasValue && item.RightSize.HasValue
+                    ? $" ({item.LeftSize.Value} -> {item.RightSize.Value} bytes)"
+                    : item.RightSize.HasValue ? $" ({item.RightSize.Value} bytes)" : $" ({item.LeftSize!.Value} bytes)";
+                ui.WriteLine($"{item.Status.ToUpperInvariant(),-8} {item.Path}{sizes}");
+                if (item.LeftSha256.Length > 0) ui.WriteLine($"         left SHA256 : {item.LeftSha256}");
+                if (item.RightSha256.Length > 0) ui.WriteLine($"         right SHA256: {item.RightSha256}");
+            }
+            return ExitCodes.Success;
+        }
+        catch (OperationCanceledException) { return ExitCodes.Cancelled; }
+        catch (Exception ex)
+        {
+            ui.Error($"Error: cannot compare ISO images: {ex.Message}");
+            return ExitCodes.Error;
+        }
+    }
+
     public static int Verify(string path, ConsoleUI ui, IsoBuilderOptions opts, CancellationToken ct)
     {
         try
@@ -3598,7 +3952,11 @@ static class IsoTools
             int manifestChecked = 0;
             if (report.Ok && File.Exists(manifestPath))
             {
-                foreach (var (sha, size, entryPath) in ManifestFile.Parse(manifestPath))
+                var manifestErrors = new List<string>();
+                List<(string Sha256, long Size, string Path)> manifestEntries = ManifestFile.Parse(manifestPath, manifestErrors);
+                foreach (string manifestError in manifestErrors) report.AddFailure($"Manifest error: {manifestError}");
+                if (manifestEntries.Count == 0 && manifestErrors.Count == 0) report.AddFailure("The manifest contains no entries.");
+                foreach (var (sha, size, entryPath) in manifestEntries)
                 {
                     ct.ThrowIfCancellationRequested();
                     if (!reader.TryResolve(entryPath, out IsoFileEntry? entry) || entry == null)
@@ -3640,6 +3998,7 @@ static class IsoTools
         }
     }
 }
+
 static class BootValidator
 {
     public static bool Validate(string path, out BootImageType type, BuildLogger logger)
@@ -3815,6 +4174,447 @@ static class PeInspector
         {
             return false;
         }
+    }
+}
+
+sealed class AuthenticodeResult
+{
+    public bool InspectionSupported { get; set; } = true;
+    public bool PeStructureValid { get; set; }
+    public bool HasSignature { get; set; }
+    public bool StructureValid { get; set; }
+    public bool ImageDigestMatches { get; set; }
+    public bool SignatureCheckable { get; set; }
+    public bool SignatureVerified { get; set; }
+    public bool TrustValidated { get; set; }
+    public bool TrustTrusted { get; set; }
+    public string Signer { get; set; } = string.Empty;
+    public string TrustMessage { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+}
+
+static class AuthenticodeVerifier
+{
+    const long MaxImageBytes = 128L * 1024 * 1024;
+    const string OidSignedData = "1.2.840.113549.1.7.2";
+    const string OidSpcIndirectData = "1.3.6.1.4.1.311.2.1.4";
+    const string OidMessageDigest = "1.2.840.113549.1.9.4";
+    const string OidRsaPss = "1.2.840.113549.1.1.10";
+
+    sealed class PeLayout
+    {
+        public int ChecksumOffset { get; set; }
+        public int SecurityEntryOffset { get; set; }
+        public int SizeOfHeaders { get; set; }
+        public uint CertOffset { get; set; }
+        public uint CertSize { get; set; }
+        public List<(int Offset, int Size)> Sections { get; } = new();
+    }
+
+    sealed class ParsedSignature
+    {
+        public string DigestOid { get; set; } = string.Empty;
+        public byte[] ImageDigest { get; set; } = Array.Empty<byte>();
+        public byte[] SpcContent { get; set; } = Array.Empty<byte>();
+        public List<X509Certificate2> Certificates { get; } = new();
+        public byte[] IssuerRaw { get; set; } = Array.Empty<byte>();
+        public byte[] SerialRaw { get; set; } = Array.Empty<byte>();
+        public string SignerDigestOid { get; set; } = string.Empty;
+        public byte[]? SignedAttributesRaw { get; set; }
+        public byte[]? MessageDigest { get; set; }
+        public string SignatureOid { get; set; } = string.Empty;
+        public byte[] Signature { get; set; } = Array.Empty<byte>();
+    }
+
+    public static AuthenticodeResult Verify(string path, CancellationToken ct)
+    {
+        var result = new AuthenticodeResult();
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                result.Message = "the EFI image could not be found.";
+                return result;
+            }
+            if (info.Length < 0x40)
+            {
+                result.Message = "the file is too small to be a PE image.";
+                return result;
+            }
+            if (info.Length > MaxImageBytes)
+            {
+                result.InspectionSupported = false;
+                result.Message = "the image is too large to verify.";
+                return result;
+            }
+
+            byte[] image = File.ReadAllBytes(path);
+            string? layoutError = ParseLayout(image, out PeLayout layout);
+            if (layoutError != null)
+            {
+                result.Message = layoutError;
+                return result;
+            }
+            result.PeStructureValid = true;
+
+            if (layout.CertSize == 0 || layout.CertOffset == 0) return result;
+
+            result.HasSignature = true;
+            long certEnd = (long)layout.CertOffset + layout.CertSize;
+            if (layout.CertSize < 8 || certEnd > image.Length)
+            {
+                result.Message = "the certificate table lies outside of the file.";
+                return result;
+            }
+
+            int certOffset = (int)layout.CertOffset;
+            uint winLength = BitConverter.ToUInt32(image, certOffset);
+            ushort certType = BitConverter.ToUInt16(image, certOffset + 6);
+            if (winLength < 8 || winLength > layout.CertSize)
+            {
+                result.Message = "the certificate entry has an invalid length.";
+                return result;
+            }
+            if (certType != 0x0002)
+            {
+                result.Message = $"unsupported certificate type 0x{certType:X4}.";
+                return result;
+            }
+
+            byte[] pkcs = new byte[winLength - 8];
+            Buffer.BlockCopy(image, certOffset + 8, pkcs, 0, pkcs.Length);
+
+            ParsedSignature parsed;
+            try
+            {
+                parsed = Parse(pkcs);
+            }
+            catch (Exception ex) when (ex is AsnContentException || ex is InvalidOperationException || ex is ArgumentException)
+            {
+                result.Message = ex.Message;
+                return result;
+            }
+
+            if (!TryGetHash(parsed.DigestOid, out HashAlgorithmName imageAlg))
+            {
+                result.Message = $"unsupported image digest algorithm {parsed.DigestOid}.";
+                return result;
+            }
+
+            result.StructureValid = true;
+
+            byte[] computed = ComputeImageDigest(image, layout, imageAlg);
+            result.ImageDigestMatches = computed.AsSpan().SequenceEqual(parsed.ImageDigest);
+
+            X509Certificate2? signer = FindSigner(parsed);
+            if (signer != null) result.Signer = TextSanitizer.Clean(signer.Subject);
+            if (!result.ImageDigestMatches) return result;
+
+            HashAlgorithmName signerAlg = HashAlgorithmName.SHA256;
+            bool algKnown = TryGetHash(parsed.SignerDigestOid, out signerAlg);
+            if (signer == null || parsed.SignedAttributesRaw == null || parsed.MessageDigest == null || !algKnown)
+            {
+                result.Message = "the signer certificate or the signed attributes are unavailable.";
+                return result;
+            }
+
+            byte[] contentDigest = HashBytes(signerAlg, parsed.SpcContent);
+            if (!contentDigest.AsSpan().SequenceEqual(parsed.MessageDigest))
+            {
+                result.SignatureCheckable = true;
+                result.Message = "the signed message digest does not match the signed content.";
+                return result;
+            }
+
+            try
+            {
+                bool? verified = VerifySignature(signer, parsed, signerAlg);
+                if (verified == null)
+                {
+                    result.Message = "the signature algorithm or key type is not supported.";
+                    return result;
+                }
+                result.SignatureCheckable = true;
+                result.SignatureVerified = verified.Value;
+                if (!verified.Value) result.Message = "the signature value does not match the signer public key.";
+                else ValidateSystemTrust(signer, result);
+            }
+            catch (CryptographicException ex)
+            {
+                result.SignatureCheckable = true;
+                result.SignatureVerified = false;
+                result.Message = ex.Message;
+            }
+
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            result.Message = ex.Message;
+            return result;
+        }
+    }
+
+    static void ValidateSystemTrust(X509Certificate2 signer, AuthenticodeResult result)
+    {
+        using var chain = new X509Chain();
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+        result.TrustTrusted = chain.Build(signer);
+        result.TrustValidated = true;
+        result.TrustMessage = result.TrustTrusted
+            ? "The signer chains to a trusted certificate in the operating system store."
+            : string.Join("; ", chain.ChainStatus.Select(s => s.StatusInformation.Trim()).Where(s => s.Length > 0));
+        if (result.TrustMessage.Length == 0 && !result.TrustTrusted)
+            result.TrustMessage = "The certificate chain could not be built using the operating system trust store.";
+    }
+
+    static string? ParseLayout(byte[] b, out PeLayout layout)
+    {
+        layout = new PeLayout();
+        if (b.Length < 0x40 || b[0] != 0x4D || b[1] != 0x5A) return "the file is not a PE image.";
+
+        int pe = BitConverter.ToInt32(b, 0x3C);
+        if (pe < 0 || pe > b.Length - 24 || b[pe] != (byte)'P' || b[pe + 1] != (byte)'E' || b[pe + 2] != 0 || b[pe + 3] != 0)
+            return "the PE signature is missing.";
+
+        int sectionCount = BitConverter.ToUInt16(b, pe + 6);
+        int optionalSize = BitConverter.ToUInt16(b, pe + 20);
+        int opt = pe + 24;
+        if (optionalSize < 68 || opt > b.Length - 68 || (long)opt + optionalSize > b.Length)
+            return "the optional header is truncated.";
+
+        ushort magic = BitConverter.ToUInt16(b, opt);
+        int directoryRelativeOffset;
+        if (magic == 0x20b) directoryRelativeOffset = 112;
+        else if (magic == 0x10b) directoryRelativeOffset = 96;
+        else return "the optional header format is not supported.";
+
+        layout.ChecksumOffset = opt + 64;
+        uint headersSize = BitConverter.ToUInt32(b, opt + 60);
+        if (headersSize > b.Length) return "the PE headers extend beyond the image.";
+        layout.SizeOfHeaders = (int)headersSize;
+        layout.SecurityEntryOffset = opt + directoryRelativeOffset + 4 * 8;
+
+        int sectionTable = checked(opt + optionalSize);
+        long sectionTableEnd = (long)sectionTable + 40L * sectionCount;
+        if (sectionTableEnd > b.Length || headersSize < sectionTableEnd)
+            return "the PE section table lies outside the declared headers or image.";
+        for (int i = 0; i < sectionCount; i++)
+        {
+            int s = sectionTable + 40 * i;
+            uint rawSize = BitConverter.ToUInt32(b, s + 16);
+            uint rawPointer = BitConverter.ToUInt32(b, s + 20);
+            if (rawSize == 0) continue;
+            if (rawPointer < headersSize || rawPointer > b.Length || rawSize > b.Length - rawPointer)
+                return "a PE section extends beyond the image or overlaps its headers.";
+            layout.Sections.Add(((int)rawPointer, (int)rawSize));
+        }
+
+        int countOffset = opt + directoryRelativeOffset - 4;
+        int optionalEnd = opt + optionalSize;
+        if (countOffset < opt || countOffset > optionalEnd - 4)
+            return "the optional header does not contain a valid data-directory count.";
+        uint directoryCount = BitConverter.ToUInt32(b, countOffset);
+        int availableDirectories = Math.Max(0, (optionalEnd - (opt + directoryRelativeOffset)) / 8);
+        if (directoryCount > availableDirectories)
+            return "the declared data-directory table extends beyond the optional header.";
+        if (directoryCount < 5) return null;
+        if (layout.SecurityEntryOffset < opt || layout.SecurityEntryOffset > optionalEnd - 8)
+            return "the optional header does not contain the security directory entry.";
+
+        layout.CertOffset = BitConverter.ToUInt32(b, layout.SecurityEntryOffset);
+        layout.CertSize = BitConverter.ToUInt32(b, layout.SecurityEntryOffset + 4);
+        if ((layout.CertOffset == 0) != (layout.CertSize == 0))
+            return "the certificate table offset and size are inconsistent.";
+        if (layout.CertSize > 0)
+        {
+            long certEnd = (long)layout.CertOffset + layout.CertSize;
+            if ((layout.CertOffset & 7) != 0 || layout.CertOffset < headersSize || certEnd != b.Length)
+                return "the certificate table is misaligned or outside the valid end-of-file range.";
+            foreach (var section in layout.Sections)
+            {
+                long sectionEnd = (long)section.Offset + section.Size;
+                if (layout.CertOffset < sectionEnd && section.Offset < certEnd)
+                    return "the certificate table overlaps a PE section.";
+            }
+        }
+        var orderedSections = layout.Sections.OrderBy(s => s.Offset).ToArray();
+        for (int i = 1; i < orderedSections.Length; i++)
+        {
+            long previousEnd = (long)orderedSections[i - 1].Offset + orderedSections[i - 1].Size;
+            if (orderedSections[i].Offset < previousEnd)
+                return "PE sections overlap in the file.";
+        }
+        return null;
+    }
+
+    static byte[] ComputeImageDigest(byte[] b, PeLayout layout, HashAlgorithmName algorithm)
+    {
+        using var hasher = IncrementalHash.CreateHash(algorithm);
+
+        void Add(long start, long end)
+        {
+            if (start < 0) start = 0;
+            if (end > b.Length) end = b.Length;
+            if (end <= start) return;
+            hasher.AppendData(b, (int)start, (int)(end - start));
+        }
+
+        Add(0, layout.ChecksumOffset);
+        Add(layout.ChecksumOffset + 4, layout.SecurityEntryOffset);
+        Add(layout.SecurityEntryOffset + 8, layout.SizeOfHeaders);
+
+        long hashed = layout.SizeOfHeaders;
+        foreach (var section in layout.Sections.OrderBy(s => s.Offset))
+        {
+            Add(section.Offset, (long)section.Offset + section.Size);
+            hashed += section.Size;
+        }
+
+        long certStart = layout.CertSize > 0 ? layout.CertOffset : b.Length;
+        Add(hashed, certStart);
+
+        return hasher.GetHashAndReset();
+    }
+
+    static ParsedSignature Parse(byte[] pkcs)
+    {
+        var parsed = new ParsedSignature();
+        var contextZero = new Asn1Tag(TagClass.ContextSpecific, 0, true);
+        var contextOne = new Asn1Tag(TagClass.ContextSpecific, 1, true);
+
+        var root = new AsnReader(pkcs, AsnEncodingRules.BER);
+        AsnReader contentInfo = root.ReadSequence();
+        if (contentInfo.ReadObjectIdentifier() != OidSignedData) throw new AsnContentException("The content is not PKCS#7 SignedData.");
+
+        AsnReader explicitContent = contentInfo.ReadSequence(contextZero);
+        AsnReader signedData = explicitContent.ReadSequence();
+        signedData.ReadIntegerBytes();
+        signedData.ReadSetOf();
+
+        AsnReader inner = signedData.ReadSequence();
+        if (inner.ReadObjectIdentifier() != OidSpcIndirectData) throw new AsnContentException("The signed content is not Authenticode SpcIndirectDataContent.");
+
+        AsnReader innerExplicit = inner.ReadSequence(contextZero);
+        ReadOnlyMemory<byte> spcEncoded = innerExplicit.PeekEncodedValue();
+        AsnDecoder.ReadEncodedValue(spcEncoded.Span, AsnEncodingRules.BER, out int contentOffset, out int contentLength, out _);
+        parsed.SpcContent = spcEncoded.Slice(contentOffset, contentLength).ToArray();
+
+        AsnReader spcSequence = innerExplicit.ReadSequence();
+        spcSequence.ReadEncodedValue();
+        AsnReader digestInfo = spcSequence.ReadSequence();
+        AsnReader digestAlgorithm = digestInfo.ReadSequence();
+        parsed.DigestOid = digestAlgorithm.ReadObjectIdentifier();
+        parsed.ImageDigest = digestInfo.ReadOctetString();
+
+        if (signedData.HasData && signedData.PeekTag().HasSameClassAndValue(contextZero))
+        {
+            AsnReader certificates = signedData.ReadSetOf(contextZero);
+            while (certificates.HasData)
+            {
+                ReadOnlyMemory<byte> raw = certificates.ReadEncodedValue();
+                try { parsed.Certificates.Add(X509CertificateLoader.LoadCertificate(raw.Span)); }
+                catch (CryptographicException) { }
+            }
+        }
+
+        if (signedData.HasData && signedData.PeekTag().HasSameClassAndValue(contextOne))
+            signedData.ReadEncodedValue();
+
+        AsnReader signerInfos = signedData.ReadSetOf();
+        AsnReader signer = signerInfos.ReadSequence();
+        signer.ReadIntegerBytes();
+
+        AsnReader issuerAndSerial = signer.ReadSequence();
+        parsed.IssuerRaw = issuerAndSerial.ReadEncodedValue().ToArray();
+        parsed.SerialRaw = issuerAndSerial.ReadIntegerBytes().ToArray();
+
+        AsnReader signerDigest = signer.ReadSequence();
+        parsed.SignerDigestOid = signerDigest.ReadObjectIdentifier();
+
+        if (signer.HasData && signer.PeekTag().HasSameClassAndValue(contextZero))
+        {
+            byte[] rawAttributes = signer.PeekEncodedValue().ToArray();
+            AsnReader attributes = signer.ReadSetOf(contextZero);
+            while (attributes.HasData)
+            {
+                AsnReader attribute = attributes.ReadSequence();
+                string oid = attribute.ReadObjectIdentifier();
+                AsnReader values = attribute.ReadSetOf();
+                if (oid == OidMessageDigest) parsed.MessageDigest = values.ReadOctetString();
+            }
+            rawAttributes[0] = 0x31;
+            parsed.SignedAttributesRaw = rawAttributes;
+        }
+
+        AsnReader signatureAlgorithm = signer.ReadSequence();
+        parsed.SignatureOid = signatureAlgorithm.ReadObjectIdentifier();
+        parsed.Signature = signer.ReadOctetString();
+        return parsed;
+    }
+
+    static byte[] TrimLeadingZeros(byte[] value)
+    {
+        int i = 0;
+        while (i < value.Length - 1 && value[i] == 0) i++;
+        return i == 0 ? value : value[i..];
+    }
+
+    static X509Certificate2? FindSigner(ParsedSignature parsed)
+    {
+        byte[] serial = TrimLeadingZeros(parsed.SerialRaw);
+        foreach (X509Certificate2 cert in parsed.Certificates)
+        {
+            byte[] certSerial = cert.GetSerialNumber();
+            Array.Reverse(certSerial);
+            if (TrimLeadingZeros(certSerial).AsSpan().SequenceEqual(serial)
+                && cert.IssuerName.RawData.AsSpan().SequenceEqual(parsed.IssuerRaw))
+                return cert;
+        }
+        return null;
+    }
+
+    static bool? VerifySignature(X509Certificate2 cert, ParsedSignature parsed, HashAlgorithmName algorithm)
+    {
+        if (parsed.SignedAttributesRaw == null) return null;
+        if (parsed.SignatureOid == OidRsaPss) return null;
+
+        byte[] data = parsed.SignedAttributesRaw;
+
+        using RSA? rsa = cert.GetRSAPublicKey();
+        if (rsa != null) return rsa.VerifyData(data, parsed.Signature, algorithm, RSASignaturePadding.Pkcs1);
+
+        using ECDsa? ecdsa = cert.GetECDsaPublicKey();
+        if (ecdsa != null) return ecdsa.VerifyData(data, parsed.Signature, algorithm, DSASignatureFormat.Rfc3279DerSequence);
+
+        return null;
+    }
+
+    static bool TryGetHash(string oid, out HashAlgorithmName name)
+    {
+        switch (oid)
+        {
+            case "2.16.840.1.101.3.4.2.1": name = HashAlgorithmName.SHA256; return true;
+            case "2.16.840.1.101.3.4.2.2": name = HashAlgorithmName.SHA384; return true;
+            case "2.16.840.1.101.3.4.2.3": name = HashAlgorithmName.SHA512; return true;
+            case "1.3.14.3.2.26": name = HashAlgorithmName.SHA1; return true;
+            default: name = HashAlgorithmName.SHA256; return false;
+        }
+    }
+
+    static byte[] HashBytes(HashAlgorithmName algorithm, byte[] data)
+    {
+        using var hasher = IncrementalHash.CreateHash(algorithm);
+        hasher.AppendData(data);
+        return hasher.GetHashAndReset();
     }
 }
 
@@ -4233,7 +5033,6 @@ static class SizePredictor
 
         if (biosEnabled) AddIfExists(bootBinPath);
         if (uefiEnabled) AddIfExists(efiImgPath);
-        if (biosEnabled && uefiEnabled) AddIfExists(efiImgPath);
         totalBytes += sector;
 
         long mb = (totalBytes + (1024L * 1024L - 1)) / (1024L * 1024L);
@@ -4398,6 +5197,7 @@ sealed class BuildReport
     public string ProjectDir { get; init; } = string.Empty;
     public string Output { get; init; } = string.Empty;
     public bool Success { get; init; }
+    public bool VerificationPassed { get; init; }
     public string Status { get; init; } = string.Empty;
     public string FailureMessage { get; init; } = string.Empty;
     public string FailedStep { get; init; } = string.Empty;
@@ -4449,6 +5249,7 @@ static class BuildReportWriter
             {
                 case "junit": WriteJUnit(tmp, report); break;
                 case "sarif": WriteSarif(tmp, report, ctx); break;
+                case "html": WriteHtml(tmp, report); break;
                 default:
                     File.WriteAllText(tmp, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), BuildLogger.Utf8NoBom);
                     break;
@@ -4472,6 +5273,59 @@ static class BuildReportWriter
         _ => "failed"
     };
 
+    static string Html(string value) => System.Net.WebUtility.HtmlEncode(value);
+
+    static void WriteHtml(string path, BuildReport report)
+    {
+        var html = new StringBuilder();
+        html.Append("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>BuildIso report</title><style>");
+        html.Append(":root{color-scheme:light;--ink:#172033;--muted:#64748b;--line:#e2e8f0;--bg:#f4f7fb;--card:#fff;--blue:#2456a6;--green:#16794b;--red:#b42318;--amber:#9a6700}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}.wrap{max-width:1100px;margin:36px auto;padding:0 22px}.hero{background:#172b4d;color:#fff;padding:28px 32px;border-radius:16px}.hero h1{margin:0;font-size:28px}.hero p{margin:6px 0 0;color:#dbe7fb}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:18px 0}.card,section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}.label{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.08em}.value{font-size:19px;font-weight:650;overflow-wrap:anywhere}section{margin:14px 0}h2{font-size:18px;margin:0 0 12px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-size:12px;text-transform:uppercase}td code{overflow-wrap:anywhere}.status{font-weight:700}.success{color:var(--green)}.failed{color:var(--red)}.skipped,.warning{color:var(--amber)}ul{padding-left:22px;margin:8px 0}li{margin:5px 0}.muted{color:var(--muted)}@media(max-width:600px){.wrap{margin:16px auto;padding:0 12px}.hero{padding:22px}.card,section{padding:14px}th,td{padding:7px 5px;font-size:13px}}</style></head><body><main class=\"wrap\">");
+        html.Append("<header class=\"hero\"><h1>BuildIso report</h1><p>Version ").Append(Html(report.Version)).Append(" · ").Append(Html(report.GeneratedAtUtc)).Append("</p></header>");
+        html.Append("<div class=\"grid\">");
+        AddCard("Build status", report.Status, report.Success ? "success" : "failed");
+        AddCard("Verification", report.VerificationPassed ? "Passed" : "Not passed", report.VerificationPassed ? "success" : "failed");
+        AddCard("Elapsed time", TextSanitizer.FormatDuration(report.BuildSeconds), "");
+        AddCard("Files", $"{report.ProcessedFiles} / {report.TotalFiles} processed", "");
+        AddCard("ISO size", TextSanitizer.FormatBytes(report.ActualSizeBytes), "");
+        AddCard("SHA-256", report.IsoSha256, "");
+        html.Append("</div><section><h2>Build information</h2><table><tbody>");
+        AddRow("Project", report.ProjectDir); AddRow("Output", report.Output); AddRow("Boot type", report.BootType);
+        AddRow("Profile", report.Profile); AddRow("Backend", report.IsoBackend); AddRow("Runtime", report.DotNetVersion);
+        AddRow("Skipped files", report.SkippedFiles.ToString(CultureInfo.InvariantCulture));
+        AddRow("Failed files", report.FailedFiles.ToString(CultureInfo.InvariantCulture));
+        html.Append("</tbody></table></section>");
+        html.Append("<section><h2>Pipeline stages</h2><table><thead><tr><th>Stage</th><th>Status</th><th>Duration</th><th>Details</th></tr></thead><tbody>");
+        foreach (StepResult step in report.Steps)
+        {
+            html.Append("<tr><td>").Append(Html(step.Name)).Append("</td><td class=\"status ").Append(Html(step.Status)).Append("\">").Append(Html(step.Status)).Append("</td><td>").Append(Html(TextSanitizer.FormatDuration(step.Seconds))).Append("</td><td>").Append(Html(step.Message)).Append("</td></tr>");
+        }
+        html.Append("</tbody></table></section>");
+        html.Append("<section><h2>Boot tests</h2><table><thead><tr><th>Mode</th><th>Status</th><th>Duration</th><th>Details</th></tr></thead><tbody>");
+        foreach (BootTestResult test in report.BootTests)
+            html.Append("<tr><td>").Append(Html(test.Mode)).Append("</td><td class=\"status ").Append(Html(test.Status)).Append("\">").Append(Html(test.Status)).Append("</td><td>").Append(Html(TextSanitizer.FormatDuration(test.Seconds))).Append("</td><td>").Append(Html(test.Message)).Append("</td></tr>");
+        html.Append("</tbody></table></section>");
+        AddList("Warnings", report.Warnings, "warning"); AddList("Errors", report.Errors, "failed");
+        html.Append("<section><h2>SHA-256 hashes</h2><table><thead><tr><th>Item</th><th>SHA-256</th></tr></thead><tbody>");
+        AddHash("ISO", report.IsoSha256);
+        foreach (var item in report.ToolHashes.OrderBy(x => x.Key, StringComparer.Ordinal)) AddHash(item.Key, item.Value);
+        html.Append("</tbody></table></section></main></body></html>");
+        File.WriteAllText(path, html.ToString(), BuildLogger.Utf8NoBom);
+
+        void AddCard(string label, string value, string style)
+        {
+            html.Append("<article class=\"card\"><div class=\"label\">").Append(Html(label)).Append("</div><div class=\"value ").Append(style).Append("\">").Append(Html(value)).Append("</div></article>");
+        }
+        void AddRow(string label, string value) => html.Append("<tr><th>").Append(Html(label)).Append("</th><td>").Append(Html(value)).Append("</td></tr>");
+        void AddList(string title, IReadOnlyList<string> values, string style)
+        {
+            html.Append("<section><h2>").Append(Html(title)).Append("</h2>");
+            if (values.Count == 0) html.Append("<p class=\"muted\">None</p>");
+            else { html.Append("<ul class=\"").Append(style).Append("\">"); foreach (string value in values) html.Append("<li>").Append(Html(value)).Append("</li>"); html.Append("</ul>"); }
+            html.Append("</section>");
+        }
+        void AddHash(string label, string hash) => html.Append("<tr><td>").Append(Html(label)).Append("</td><td><code>").Append(Html(hash)).Append("</code></td></tr>");
+    }
+
     static BuildReport CreateReport(BuildContext ctx)
     {
         string backend = "DiscUtils";
@@ -4488,6 +5342,7 @@ static class BuildReportWriter
             ProjectDir = ctx.Config.ProjectDir,
             Output = ctx.Config.IsoOutputPath,
             Success = !ctx.State.Failed,
+            VerificationPassed = ctx.State.VerifyPassed,
             Status = StatusText(ctx.State.Status),
             FailureMessage = TextSanitizer.Clean(ctx.State.FailureMessage),
             FailedStep = ctx.State.FailedStep,
@@ -4528,7 +5383,7 @@ static class BuildReportWriter
         var settings = new XmlWriterSettings { Indent = true, Encoding = BuildLogger.Utf8NoBom };
         using var writer = XmlWriter.Create(path, settings);
 
-        int failures = report.Steps.Count(s => s.Status is "failed" or "cancelled") + report.BootTests.Count(t => !t.Passed);
+        int failures = report.Steps.Count(s => s.Status is "failed" or "cancelled") + report.BootTests.Count(t => t.Status == "failed");
         int tests = report.Steps.Count + report.BootTests.Count;
 
         writer.WriteStartDocument();
@@ -4538,7 +5393,7 @@ static class BuildReportWriter
         writer.WriteAttributeString("tests", tests.ToString(CultureInfo.InvariantCulture));
         writer.WriteAttributeString("failures", failures.ToString(CultureInfo.InvariantCulture));
         writer.WriteAttributeString("errors", "0");
-        writer.WriteAttributeString("skipped", report.Steps.Count(s => s.Status == "skipped").ToString(CultureInfo.InvariantCulture));
+        writer.WriteAttributeString("skipped", (report.Steps.Count(s => s.Status == "skipped") + report.BootTests.Count(t => t.Status == "skipped")).ToString(CultureInfo.InvariantCulture));
         writer.WriteAttributeString("time", report.Steps.Sum(s => s.Seconds).ToString("F3", CultureInfo.InvariantCulture));
         writer.WriteAttributeString("timestamp", report.GeneratedAtUtc);
 
@@ -4565,7 +5420,8 @@ static class BuildReportWriter
             writer.WriteAttributeString("classname", "BuildIso.BootTest");
             writer.WriteAttributeString("name", test.Mode);
             writer.WriteAttributeString("time", test.Seconds.ToString("F3", CultureInfo.InvariantCulture));
-            if (!test.Passed)
+            if (test.Status == "skipped") writer.WriteElementString("skipped", TextSanitizer.Clean(test.Message));
+            else if (!test.Passed)
             {
                 writer.WriteStartElement("failure");
                 writer.WriteAttributeString("message", TextSanitizer.Clean(test.Message));
@@ -4636,10 +5492,56 @@ static class BuildReportWriter
 
 static class BootTester
 {
+    const int MaxCaptureBytes = 1024 * 1024;
+
+    static readonly Regex BiosMarker = new(@"Booting from [0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    static readonly Regex UefiMarker = new(@"BdsDxe: starting Boot[0-9A-Fa-f]{4}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    static string Escape(string value) => value.Replace(",", ",,");
+
+    static string ReadShared(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            int length = (int)Math.Min(fs.Length, MaxCaptureBytes);
+            byte[] buffer = new byte[length];
+            int read = 0;
+            while (read < length)
+            {
+                int n = fs.Read(buffer, read, length - read);
+                if (n <= 0) break;
+                read += n;
+            }
+            return Encoding.Latin1.GetString(buffer, 0, read);
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    static string Collect(StringBuilder output, string serialPath, string debugPath)
+    {
+        string text;
+        lock (output) text = output.ToString();
+        return text + "\n" + ReadShared(serialPath) + "\n" + ReadShared(debugPath);
+    }
+
+    static void TryDeleteTemp(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch { }
+    }
+
     public static BootTestResult Run(BuildContext ctx, string mode, string qemuPath, string? firmwarePath, int timeoutSeconds)
     {
         var watch = Stopwatch.StartNew();
         var output = new StringBuilder();
+        string token = Guid.NewGuid().ToString("N");
+        string serialPath = Path.Combine(Path.GetTempPath(), $"buildiso_serial_{token}.log");
+        string debugPath = Path.Combine(Path.GetTempPath(), $"buildiso_debug_{token}.log");
+        Regex marker = mode == "UEFI" ? UefiMarker : BiosMarker;
 
         try
         {
@@ -4656,15 +5558,23 @@ static class BootTester
             psi.ArgumentList.Add("-display");
             psi.ArgumentList.Add("none");
             psi.ArgumentList.Add("-no-reboot");
-            psi.ArgumentList.Add("-boot");
-            psi.ArgumentList.Add("order=d");
+            psi.ArgumentList.Add("-chardev");
+            psi.ArgumentList.Add($"file,id=serial0,path={Escape(serialPath)}");
+            psi.ArgumentList.Add("-serial");
+            psi.ArgumentList.Add("chardev:serial0");
+            psi.ArgumentList.Add("-chardev");
+            psi.ArgumentList.Add($"file,id=debug0,path={Escape(debugPath)}");
+            psi.ArgumentList.Add("-device");
+            psi.ArgumentList.Add("isa-debugcon,iobase=0x402,chardev=debug0");
             if (firmwarePath != null)
             {
                 psi.ArgumentList.Add("-drive");
-                psi.ArgumentList.Add($"if=pflash,format=raw,readonly=on,file={firmwarePath.Replace(",", ",,")}");
+                psi.ArgumentList.Add($"if=pflash,format=raw,readonly=on,file={Escape(firmwarePath)}");
             }
             psi.ArgumentList.Add("-drive");
-            psi.ArgumentList.Add($"file={ctx.Config.IsoOutputPath.Replace(",", ",,")},media=cdrom,readonly=on,format=raw");
+            psi.ArgumentList.Add($"file={Escape(ctx.Config.IsoOutputPath)},media=cdrom,readonly=on,format=raw,if=none,id=bootcd");
+            psi.ArgumentList.Add("-device");
+            psi.ArgumentList.Add("ide-cd,drive=bootcd,bootindex=0");
 
             using var process = new Process { StartInfo = psi };
             process.OutputDataReceived += (_, e) => { if (e.Data != null && output.Length < 4096) lock (output) output.AppendLine(e.Data); };
@@ -4676,6 +5586,7 @@ static class BootTester
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
+            bool booted = false;
             while (!process.HasExited && watch.Elapsed.TotalSeconds < timeoutSeconds)
             {
                 if (ctx.CancellationToken.IsCancellationRequested)
@@ -4684,29 +5595,44 @@ static class BootTester
                     ctx.CancellationToken.ThrowIfCancellationRequested();
                 }
                 process.WaitForExit(200);
+                if (!booted) booted = marker.IsMatch(Collect(output, serialPath, debugPath));
             }
 
             if (process.HasExited)
             {
                 process.WaitForExit();
+                string all = Collect(output, serialPath, debugPath);
+                booted = booted || marker.IsMatch(all);
                 string text;
                 lock (output) text = TextSanitizer.Clean(output.ToString()).Trim();
                 if (text.Length > 300) text = text[..300];
+                string detail = text.Length > 0 ? " " + text : string.Empty;
+                string reason = booted
+                    ? $"The virtual machine exited after the boot loader took control (exit code {process.ExitCode})."
+                    : $"The virtual machine terminated early with exit code {process.ExitCode} before any boot hand-off was observed.";
+                return new BootTestResult { Mode = mode, Passed = false, Message = reason + detail, Seconds = watch.Elapsed.TotalSeconds };
+            }
+
+            TryKill(process);
+            booted = booted || marker.IsMatch(Collect(output, serialPath, debugPath));
+
+            if (!booted)
+            {
+                string expected = mode == "UEFI" ? "a BdsDxe start message" : "a SeaBIOS boot hand-off message";
                 return new BootTestResult
                 {
                     Mode = mode,
                     Passed = false,
-                    Message = $"The virtual machine terminated early with exit code {process.ExitCode}.{(text.Length > 0 ? " " + text : string.Empty)}",
+                    Message = $"The virtual machine kept running for {timeoutSeconds} s, but {expected} was never observed; the firmware did not report booting from the ISO.",
                     Seconds = watch.Elapsed.TotalSeconds
                 };
             }
 
-            TryKill(process);
             return new BootTestResult
             {
                 Mode = mode,
                 Passed = true,
-                Message = $"The virtual machine kept running for {timeoutSeconds} s without resetting or halting.",
+                Message = $"Boot hand-off observed and the virtual machine stayed up for {timeoutSeconds} s.",
                 Seconds = watch.Elapsed.TotalSeconds
             };
         }
@@ -4714,6 +5640,11 @@ static class BootTester
         catch (Exception ex)
         {
             return new BootTestResult { Mode = mode, Passed = false, Message = $"Boot test could not run: {ex.Message}", Seconds = watch.Elapsed.TotalSeconds };
+        }
+        finally
+        {
+            TryDeleteTemp(serialPath);
+            TryDeleteTemp(debugPath);
         }
     }
 
@@ -4727,711 +5658,317 @@ static class BootTester
         catch { }
     }
 }
+
+
+sealed class StepPrepareOutput : IBuildStep
+{
+    public string Name => "PrepareOutput";
+
+    public void Execute(BuildContext ctx)
+    {
+        if (ctx.Opts.Check || ctx.Opts.DryRun) return;
+
+        string? parent = Path.GetDirectoryName(ctx.Config.IsoOutputPath);
+        if (string.IsNullOrEmpty(parent) || Directory.Exists(parent)) return;
+
+        try
+        {
+            Directory.CreateDirectory(parent);
+            ctx.Logger.Log($"Created output directory: {parent}");
+        }
+        catch (Exception ex)
+        {
+            ctx.State.Fail($"Cannot create output directory {parent}: {ex.Message}");
+        }
+    }
+}
+
 static class Program
 {
+    const string DefaultConfigName = "buildiso.json";
+    const long FallbackEpoch = 946684800L;
+    const long MaxEpoch = 4_102_444_799L;
+
     static readonly object ConsoleLock = new();
-    static volatile BuildLogger? ActiveLogger;
+    static readonly CancellationTokenSource Interrupt = new();
 
     public static int ExitCodeFor(BuildState state)
     {
         if (!state.Failed) return ExitCodes.Success;
         if (state.BootTestFailed) return ExitCodes.BootTestFailed;
-        return state.Status switch
+
+        switch (state.Status)
         {
-            BuildStatus.Cancelled => ExitCodes.Cancelled,
-            BuildStatus.ValidationFailed => ExitCodes.ValidationFailed,
-            _ => BuildPipeline.IsPreBuild(state.FailedStep) ? ExitCodes.PreflightFailed : ExitCodes.Error
-        };
+            case BuildStatus.Cancelled:
+                return ExitCodes.Cancelled;
+            case BuildStatus.ValidationFailed:
+                return ExitCodes.ValidationFailed;
+            default:
+                return BuildPipeline.IsPreBuild(state.FailedStep) || state.FailedStep == "PrepareOutput"
+                    ? ExitCodes.PreflightFailed
+                    : ExitCodes.Error;
+        }
     }
 
     static int Main(string[] args)
     {
-        AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+        try { Console.OutputEncoding = new UTF8Encoding(false); }
+        catch { }
+
+        var ui = new ConsoleUI(ConsoleLock);
+
+        Console.CancelKeyPress += (_, e) =>
         {
-            try { Console.Error.WriteLine($"Fatal unhandled exception: {e.ExceptionObject}"); } catch { }
-        };
-        TaskScheduler.UnobservedTaskException += (s, e) =>
-        {
-            e.SetObserved();
-            try { Console.Error.WriteLine($"Unobserved background task exception: {e.Exception}"); } catch { }
+            e.Cancel = true;
+            try { Interrupt.Cancel(); }
+            catch { }
         };
 
         try
         {
-            return Run(args ?? Array.Empty<string>());
+            return Run(args, ui);
         }
         catch (OperationCanceledException)
         {
-            try { Console.Error.WriteLine("Error: operation cancelled."); } catch { }
+            ui.Error("Error: the operation was cancelled.");
             return ExitCodes.Cancelled;
         }
         catch (Exception ex)
         {
-            try { Console.Error.WriteLine($"Fatal error: {ex}"); } catch { }
+            ui.Error($"Error: unexpected failure: {ex.Message}");
             return ExitCodes.Error;
         }
     }
 
-    static void ConfigureConsole()
+    static int Run(string[] args, ConsoleUI ui)
     {
-        try
+        IsoBuilderOptions cli = IsoBuilderOptions.Parse(args);
+
+        if (args.Length == 0 || cli.Help)
         {
-            if (!Console.IsOutputRedirected) Console.OutputEncoding = new UTF8Encoding(false);
-        }
-        catch { }
-    }
-
-    static PosixSignalRegistration? TryRegisterTermination(CancellationTokenSource cts)
-    {
-        try
-        {
-            return PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
-            {
-                context.Cancel = true;
-                try { ActiveLogger?.Log("Build cancelled by termination signal."); cts.Cancel(); }
-                catch (ObjectDisposedException) { }
-            });
-        }
-        catch (PlatformNotSupportedException) { return null; }
-        catch (Exception) { return null; }
-    }
-
-    static int Run(string[] args)
-    {
-        ConfigureConsole();
-
-        IsoBuilderOptions parsed = IsoBuilderOptions.Parse(args);
-        if (parsed.Help) { PrintHelp(); return ExitCodes.Success; }
-        if (parsed.Version) { Console.WriteLine($"BuildIso {BuildPaths.AppVersion}"); return ExitCodes.Success; }
-        if (parsed.Init && parsed.Errors.Count == 0) return RunInit();
-
-        IsoBuilderOptions opts = ConfigFileLoader.Merge(parsed);
-        if (opts.Errors.Count > 0)
-        {
-            foreach (string error in opts.Errors) Console.Error.WriteLine($"Error: {TextSanitizer.Clean(error)}");
-            Console.Error.WriteLine("Run 'BuildIso help' for usage.");
-            return ExitCodes.InvalidArguments;
-        }
-
-        bool inputRedirected;
-        try { inputRedirected = Console.IsInputRedirected; }
-        catch { inputRedirected = true; }
-        if (inputRedirected || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI")))
-            opts = opts with { NoPrompt = true };
-
-        var ui = new ConsoleUI(ConsoleLock);
-        if (!opts.Silent)
-            foreach (string warning in opts.Warnings) ui.WriteLine($"[WARN] {warning}");
-
-        using var cts = new CancellationTokenSource();
-        ConsoleCancelEventHandler cancelHandler = (s, e) =>
-        {
-            if (cts.IsCancellationRequested) { e.Cancel = false; return; }
-            e.Cancel = true;
-            try
-            {
-                ActiveLogger?.Log("Build cancelled by user (Ctrl+C).");
-                cts.Cancel();
-            }
-            catch (ObjectDisposedException) { }
-        };
-
-        Console.CancelKeyPress += cancelHandler;
-        using PosixSignalRegistration? termination = TryRegisterTermination(cts);
-
-        try
-        {
-            if (!string.IsNullOrEmpty(opts.InspectPath)) return IsoTools.Inspect(opts.InspectPath, ui);
-            if (!string.IsNullOrEmpty(opts.VerifyIsoPath)) return IsoTools.Verify(opts.VerifyIsoPath, ui, opts, cts.Token);
-            return RunBuild(opts, ui, cts);
-        }
-        finally
-        {
-            Console.CancelKeyPress -= cancelHandler;
-        }
-    }
-
-    static string CancelMessage(IsoBuilderOptions opts, Stopwatch watch)
-    {
-        if (opts.TimeoutSeconds > 0 && watch.Elapsed.TotalSeconds >= opts.TimeoutSeconds)
-            return $"Build cancelled: the timeout of {opts.TimeoutSeconds} seconds was reached (--timeout).";
-        return "Build cancelled.";
-    }
-
-    static int RunBuild(IsoBuilderOptions opts, ConsoleUI ui, CancellationTokenSource cts)
-    {
-        string projectDir = ResolveProjectDir(opts, ui);
-        if (string.IsNullOrEmpty(projectDir)) return ExitError("No project directory specified.", ui, opts, ExitCodes.InvalidArguments);
-        if (!Directory.Exists(projectDir)) return ExitError($"Project directory does not exist: {projectDir}", ui, opts, ExitCodes.InvalidArguments);
-        projectDir = Path.GetFullPath(projectDir);
-
-        var logger = new BuildLogger(projectDir, opts.LogPath, opts.NoLog);
-        ActiveLogger = logger;
-
-        BuildConfig? config = BuildConfigFactory.Create(opts, projectDir, ui, logger);
-        if (config == null)
-        {
-            logger.Save();
-            return ExitError("Configuration failed.", ui, opts, ExitCodes.PreflightFailed);
-        }
-
-        var plugins = new PluginManager(opts.NoPrompt, opts.Silent);
-        plugins.Configure(opts, logger);
-
-        string exeDir = AppContext.BaseDirectory;
-        plugins.LoadFromDirectory(Path.Combine(exeDir, BuildPaths.PluginsDirName), logger, ui);
-        plugins.LoadFromDirectory(Path.Combine(projectDir, BuildPaths.PluginsDirName), logger, ui);
-
-        var totalWatch = Stopwatch.StartNew();
-        if (opts.TimeoutSeconds > 0)
-        {
-            cts.CancelAfter(TimeSpan.FromSeconds(opts.TimeoutSeconds));
-            logger.Log($"Timeout guard enabled: {opts.TimeoutSeconds} seconds.");
-        }
-
-        var ctx = new BuildContext(config, opts, ui, logger, plugins, cts.Token);
-        if (config.CachePath.Length > 0 && config.DeepVerify)
-            ctx.HashCache = HashCache.Load(config.CachePath, logger);
-
-        PrintConfiguration(ctx);
-
-        if (!opts.NoPrompt && !opts.Silent && !opts.Check)
-        {
-            ui.Write("Build ISO now? (Y/n): ");
-            string c = Console.ReadLine() ?? string.Empty;
-            string normalized = c.Trim().ToLowerInvariant();
-            if (!PromptHelper.ParseYesNo(c) && (normalized == "n" || normalized == "no"))
-                return ExitError("Build cancelled by user.", ui, opts, ExitCodes.Cancelled);
-        }
-
-        try
-        {
-            plugins.OnBeforeBuild(ctx);
-            ExecutePipeline(ctx, totalWatch);
-
-            if (!ctx.State.Failed && cts.IsCancellationRequested)
-                ctx.State.Cancel(CancelMessage(opts, totalWatch));
-
-            if (ctx.State.Failed) IsoBuilderService.Rollback(ctx);
-            else ctx.HashCache?.Save(logger);
-        }
-        finally
-        {
-            ctx.OutputLock?.Dispose();
-            ctx.OutputLock = null;
-        }
-
-        if (!string.IsNullOrEmpty(opts.JsonReportPath))
-            BuildReportWriter.Write(Path.GetFullPath(opts.JsonReportPath), ctx);
-
-        if (ctx.State.Failed)
-        {
-            logger.Error(ctx.State.FailureMessage);
-            logger.Save();
-            return ExitError(ctx.State.FailureMessage, ui, opts, ExitCodeFor(ctx.State));
-        }
-
-        PrintSummary(ctx);
-        logger.Save();
-
-        plugins.OnAfterBuild(ctx);
-        if (ctx.State.Failed)
-        {
-            logger.Save();
-            return ExitError(ctx.State.FailureMessage, ui, opts, ExitCodeFor(ctx.State));
-        }
-
-        Pause(ui, opts);
-        return ExitCodes.Success;
-    }
-
-    static void ExecutePipeline(BuildContext ctx, Stopwatch totalWatch)
-    {
-        IsoBuilderOptions opts = ctx.Opts;
-        BuildLogger logger = ctx.Logger;
-        BuildPipeline pipeline = BuildPipeline.CreateDefault();
-
-        foreach (IBuildStep step in pipeline.Steps)
-        {
-            if (ctx.State.Failed) break;
-
-            if (ctx.CancellationToken.IsCancellationRequested)
-            {
-                ctx.State.Cancel(CancelMessage(opts, totalWatch));
-                break;
-            }
-
-            if (BuildPipeline.IsSkipped(step, opts))
-            {
-                if (opts.Verbose && !opts.Silent) ctx.Ui.WriteLine($"[STEP] {step.Name} (skipped)");
-                ctx.State.Steps.Add(new StepResult { Name = step.Name, Status = "skipped", Seconds = 0, Message = string.Empty });
-                continue;
-            }
-
-            if (opts.Verbose && !opts.Silent) ctx.Ui.WriteLine($"[STEP] {step.Name}");
-
-            ctx.Plugins.OnStepExecuting(ctx, step);
-            if (ctx.State.Failed)
-            {
-                ctx.State.FailedStep = step.Name;
-                break;
-            }
-
-            var stepWatch = Stopwatch.StartNew();
-            try
-            {
-                if (ctx.CancellationToken.IsCancellationRequested) throw new OperationCanceledException(ctx.CancellationToken);
-                step.Execute(ctx);
-            }
-            catch (OperationCanceledException)
-            {
-                ctx.State.Cancel(CancelMessage(opts, totalWatch));
-            }
-            catch (Exception ex)
-            {
-                ctx.State.Fail($"Step {step.Name} failed: {ex.Message}");
-                logger.Error($"Step {step.Name} exception: {ex}");
-            }
-            stepWatch.Stop();
-
-            if (ctx.Config.Strict && !ctx.State.Failed && logger.WarningCount > 0)
-            {
-                IReadOnlyList<string> warnings = logger.Warnings;
-                ctx.State.Fail($"Strict mode: {(warnings.Count > 0 ? warnings[0] : "a warning was raised")} ({logger.WarningCount} warning(s) so far).");
-            }
-
-            string status = ctx.State.Failed
-                ? (ctx.State.Status == BuildStatus.Cancelled ? "cancelled" : "failed")
-                : "passed";
-            ctx.State.Steps.Add(new StepResult
-            {
-                Name = step.Name,
-                Status = status,
-                Seconds = stepWatch.Elapsed.TotalSeconds,
-                Message = ctx.State.Failed ? TextSanitizer.Clean(ctx.State.FailureMessage) : string.Empty
-            });
-
-            if (ctx.State.Failed)
-            {
-                ctx.State.FailedStep = step.Name;
-                break;
-            }
-
-            ctx.Plugins.OnStepExecuted(ctx, step);
-            if (ctx.State.Failed)
-            {
-                ctx.State.FailedStep = step.Name;
-                break;
-            }
-        }
-    }
-
-    static void PrintConfiguration(BuildContext ctx)
-    {
-        BuildConfig config = ctx.Config;
-        IsoBuilderOptions opts = ctx.Opts;
-        PluginManager plugins = ctx.Plugins;
-        ConsoleUI ui = ctx.Ui;
-        if (opts.Silent) return;
-
-        ui.WriteLine(string.Empty);
-        ui.WriteLine("=== Build Configuration ===");
-        ui.WriteLine($"Project    : {config.ProjectDir}");
-        ui.WriteLine($"Boot dir   : {config.BootDir}");
-        ui.WriteLine($"ISO root   : {config.IsoDir}");
-        ui.WriteLine($"BIOS       : {(config.BiosEnabled ? "YES" : "NO")}");
-        ui.WriteLine($"UEFI       : {(config.IncludeUefi ? "YES" : "NO")}");
-        ui.WriteLine($"Secure Boot: {(config.SecureBoot ? "YES" : "NO")}");
-        if (config.BiosEnabled && config.IncludeUefi) ui.WriteLine($"Boot prio. : {config.BootPriority}");
-        ui.WriteLine($"Output     : {config.IsoOutputPath}");
-        ui.WriteLine($"Volume ID  : {config.VolumeId}");
-        if (config.ExcludePatterns.Count > 0) ui.WriteLine($"Excludes   : {string.Join(", ", config.ExcludePatterns)}");
-        if (config.IncludePatterns.Count > 0) ui.WriteLine($"Includes   : {string.Join(", ", config.IncludePatterns)}");
-        if (config.MaxSizeMb > 0) ui.WriteLine($"Max size   : {config.MaxSizeMb} MB");
-        if (config.MaxFileSizeMb > 0) ui.WriteLine($"Max file   : {config.MaxFileSizeMb} MB");
-        if (config.MaxFiles > 0) ui.WriteLine($"Max files  : {config.MaxFiles}");
-        ui.WriteLine($"Max depth  : {config.MaxDepth}");
-        if (config.ManifestEnabled) ui.WriteLine("Manifest   : enabled");
-        if (config.DeepVerify) ui.WriteLine("Deep verify: enabled");
-        if (config.Reproducible) ui.WriteLine($"Reproducible: enabled (epoch {config.SourceDateEpoch})");
-        if (config.Strict) ui.WriteLine("Strict     : enabled");
-        if (opts.Profile.Length > 0) ui.WriteLine($"Profile    : {opts.Profile}");
-        if (opts.BootTest) ui.WriteLine("Boot test  : enabled");
-        ui.WriteLine($"Collisions : {config.CollisionMode}");
-        if (opts.Check) ui.WriteLine("Mode       : CHECK (diagnostics only)");
-        else if (opts.DryRun) ui.WriteLine("Mode       : DRY RUN (no ISO will be written)");
-        ui.WriteLine($"Plugins    : {(plugins.Plugins.Count > 0 ? string.Join(", ", plugins.Plugins.Select(p => TextSanitizer.Clean(p.Name))) : "none")}");
-        ui.WriteLine("===========================");
-    }
-
-    static void PrintSummary(BuildContext ctx)
-    {
-        BuildConfig config = ctx.Config;
-        IsoBuilderOptions opts = ctx.Opts;
-        ConsoleUI ui = ctx.Ui;
-        BuildLogger logger = ctx.Logger;
-
-        if (!opts.Silent)
-        {
-            ui.WriteLine(string.Empty);
-            if (opts.Check)
-            {
-                ui.WriteLine("Preflight checks completed successfully. No ISO file was written.");
-                ui.WriteLine($"Files that would be added: {ctx.State.TotalFiles}");
-                ui.WriteLine($"Predicted size: {ctx.State.PredictedSizeMb} MB");
-            }
-            else if (opts.DryRun)
-            {
-                ui.WriteLine("Dry run completed successfully. No ISO file was written.");
-                ui.WriteLine($"Files that would be added: {ctx.State.ProcessedFiles}");
-                ui.WriteLine($"Predicted size: {ctx.State.PredictedSizeMb} MB");
-                ui.WriteLine($"Exact size from layout: {(ctx.State.ExactSizeBytes / (1024.0 * 1024.0)).ToString("F2", CultureInfo.InvariantCulture)} MB");
-            }
-            else
-            {
-                ui.WriteLine("ISO created successfully:");
-                ui.WriteLine($"Path : {config.IsoOutputPath}");
-                ui.WriteLine($"Size : {(ctx.State.ActualSizeBytes / (1024.0 * 1024.0)).ToString("F2", CultureInfo.InvariantCulture)} MB");
-                ui.WriteLine($"Time : {ctx.State.BuildSeconds.ToString("F2", CultureInfo.InvariantCulture)} s");
-                ui.WriteLine($"Speed: {ctx.State.BuildSpeedMbPerSec.ToString("F2", CultureInfo.InvariantCulture)} MB/s");
-                ui.WriteLine($"Files: {ctx.State.ProcessedFiles} added, {ctx.State.SkippedFiles} skipped");
-                if (ctx.State.BootEntries.Count > 0) ui.WriteLine($"Boot : {ctx.State.BootEntries.Count} El Torito entr{(ctx.State.BootEntries.Count == 1 ? "y" : "ies")}");
-                if (logger.WarningCount > 0) ui.WriteLine($"Warnings: {logger.WarningCount} (see {logger.LogPath})");
-            }
-        }
-
-        if (!opts.DryRun && !opts.Check)
-        {
-            logger.Log($"ISO created: {config.IsoOutputPath}");
-            logger.Log($"Size bytes: {ctx.State.ActualSizeBytes}");
-            logger.Log($"Time: {ctx.State.BuildSeconds.ToString("F2", CultureInfo.InvariantCulture)} s");
-            logger.Log($"Speed: {ctx.State.BuildSpeedMbPerSec.ToString("F2", CultureInfo.InvariantCulture)} MB/s");
-        }
-    }
-
-    static string ResolveProjectDir(IsoBuilderOptions opts, ConsoleUI ui)
-    {
-        if (!string.IsNullOrWhiteSpace(opts.ProjectDir)) return opts.ProjectDir.Trim();
-        if (opts.Silent || opts.NoPrompt) return string.Empty;
-        ui.WriteLine("Enter project path:");
-        ui.Write("> ");
-        return (Console.ReadLine() ?? string.Empty).Trim();
-    }
-
-    static int RunInit()
-    {
-        try
-        {
-            string dir = Directory.GetCurrentDirectory();
-            string isoRoot = Path.Combine(dir, "iso_root");
-            string bootDir = Path.Combine(dir, "boot");
-            string bootAsm = Path.Combine(bootDir, "boot.asm");
-
-            if (!Directory.Exists(isoRoot)) Directory.CreateDirectory(isoRoot);
-            if (!Directory.Exists(bootDir)) Directory.CreateDirectory(bootDir);
-            if (!File.Exists(bootAsm)) File.WriteAllText(bootAsm, string.Empty, BuildLogger.Utf8NoBom);
-
-            Console.WriteLine("Initialized:");
-            Console.WriteLine(" iso_root/");
-            Console.WriteLine(" boot/");
-            Console.WriteLine(" boot/boot.asm");
+            PrintHelp(ui);
             return ExitCodes.Success;
         }
-        catch (Exception ex)
+
+        if (cli.Version)
         {
-            Console.Error.WriteLine($"Error: {ex.Message}");
-            return ExitCodes.Error;
-        }
-    }
-
-    static void PrintHelp()
-    {
-        Console.WriteLine($"BuildIso {BuildPaths.AppVersion}");
-        Console.WriteLine();
-        Console.WriteLine("Usage:");
-        Console.WriteLine("  BuildIso init");
-        Console.WriteLine("  BuildIso -p <project> [options]");
-        Console.WriteLine("  BuildIso --inspect <iso>");
-        Console.WriteLine("  BuildIso --verify-iso <iso>");
-        Console.WriteLine();
-        Console.WriteLine("Structure:");
-        Console.WriteLine("  -p, --project <dir>");
-        Console.WriteLine("  -b, --boot <dir>");
-        Console.WriteLine("  -i, --iso <dir>");
-        Console.WriteLine("  -o, --output <file>");
-        Console.WriteLine("  -V, --volume-id <name>");
-        Console.WriteLine();
-        Console.WriteLine("Boot:");
-        Console.WriteLine("  --uefi              Add UEFI boot (in addition to BIOS)");
-        Console.WriteLine("  --secureboot        Secure Boot checks (requires --uefi)");
-        Console.WriteLine("  --bios-only         BIOS-only boot");
-        Console.WriteLine("  --uefi-only         UEFI-only boot");
-        Console.WriteLine("  --boot-priority <uefi|bios|auto>  Which El Torito entry comes first when both are present");
-        Console.WriteLine("  --allow-unknown-boot  Continue when boot.bin is not a recognized boot sector");
-        Console.WriteLine();
-        Console.WriteLine("Guards:");
-        Console.WriteLine("  --max-size <mb>     Abort if the ISO size exceeds this limit");
-        Console.WriteLine("  --max-files <n>     Abort if scanned file count exceeds this limit");
-        Console.WriteLine("  --max-file-size <mb>  Abort if any single file exceeds this size");
-        Console.WriteLine("  --max-depth <n>     Maximum directory depth (default 64)");
-        Console.WriteLine("  --timeout <seconds> Abort the build if it runs longer than this");
-        Console.WriteLine("  --exclude <glob>    Exclude files/directories matching a glob pattern (repeatable)");
-        Console.WriteLine("  --include <glob>    Only include files matching a glob pattern (repeatable)");
-        Console.WriteLine("  --collision-policy <rename|fail|skip>  What to do when two names collide in the ISO");
-        Console.WriteLine();
-        Console.WriteLine("Plugins:");
-        Console.WriteLine("  --plugins-off               Disable all plugins");
-        Console.WriteLine("  -Pu, --plugin <name>        Allow specific plugin by name");
-        Console.WriteLine("  --plugin-hash <name>=<sha256>  Pin an allow-listed plugin to an exact hash");
-        Console.WriteLine("  --require-plugin-hash       Refuse plugins that have no hash pin");
-        Console.WriteLine("  --plugin-timeout <seconds>  Time limit for each plugin callback (default 30)");
-        Console.WriteLine("  --plugin-strict             Fail the build when a plugin callback fails");
-        Console.WriteLine();
-        Console.WriteLine("Verification:");
-        Console.WriteLine("  --check              Run diagnostics only, no ISO is built");
-        Console.WriteLine("  --dry-run            Simulate the ISO layout without writing the ISO");
-        Console.WriteLine("  --strict             Treat warnings as failures");
-        Console.WriteLine("  --fix-safe           Apply non-destructive fixes found by the preflight");
-        Console.WriteLine("  --deep-verify        Re-read every file from the ISO and compare it with its source");
-        Console.WriteLine("  --expect-sha256 <hex>  Fail unless the final ISO has this SHA-256");
-        Console.WriteLine("  --boot-test          Smoke-test the ISO in QEMU");
-        Console.WriteLine("  --qemu <path>        Path to qemu-system-x86_64");
-        Console.WriteLine("  --ovmf <path>        OVMF firmware image for the UEFI boot test");
-        Console.WriteLine("  --boot-test-timeout <seconds>  How long the virtual machine must stay alive (default 20)");
-        Console.WriteLine("  --inspect <iso>      Print the structure and boot catalog of an ISO");
-        Console.WriteLine("  --verify-iso <iso>   Verify an existing ISO (and its manifest, if present)");
-        Console.WriteLine();
-        Console.WriteLine("Output:");
-        Console.WriteLine("  --manifest           Write a MANIFEST.SHA256SUMS file next to the ISO");
-        Console.WriteLine("  --json-report <file> Write a build report to this path");
-        Console.WriteLine("  --report-format <json|junit|sarif>  Format of the build report");
-        Console.WriteLine("  --no-overwrite       Fail if the output file already exists");
-        Console.WriteLine("  --keep-backup        Keep the previous ISO as .bak after a successful build");
-        Console.WriteLine("  --reproducible       Normalize timestamps and ordering for repeatable output");
-        Console.WriteLine("  --source-date-epoch <seconds>  Timestamp used by --reproducible");
-        Console.WriteLine();
-        Console.WriteLine("Configuration:");
-        Console.WriteLine("  --config <file>      Load default options from a JSON config file");
-        Console.WriteLine("  --profile <development|release|reproducible|ci>  Apply a set of defaults");
-        Console.WriteLine("  --threads <n>        Hashing threads (default 1)");
-        Console.WriteLine("  --cache <file>       Hash cache used by --deep-verify");
-        Console.WriteLine("  --log <file>         Log file path (default: buildiso.log in the project)");
-        Console.WriteLine("  --no-log             Do not write a log file");
-        Console.WriteLine();
-        Console.WriteLine("Behavior:");
-        Console.WriteLine("  --silent        Suppress all output");
-        Console.WriteLine("  --no-prompt     Skip interactive prompts");
-        Console.WriteLine("  --no-spinner    Disable spinner");
-        Console.WriteLine("  --no-progress   Disable progress indicators");
-        Console.WriteLine("  --verbose       Verbose step output");
-        Console.WriteLine();
-        Console.WriteLine("Meta:");
-        Console.WriteLine("  init            Initialize project structure in current directory");
-        Console.WriteLine("  version         Print version");
-        Console.WriteLine("  help            Print this help");
-        Console.WriteLine();
-        Console.WriteLine("Boolean options accept =true or =false (for example --uefi=false).");
-        Console.WriteLine("Exit codes: 0 success, 1 error, 2 invalid arguments, 3 preflight failed, 4 validation failed, 5 cancelled, 6 boot test failed.");
-    }
-
-    static int ExitError(string msg, ConsoleUI ui, IsoBuilderOptions opts, int code = ExitCodes.Error)
-    {
-        ui.Error($"Error: {msg}");
-        Pause(ui, opts);
-        return code;
-    }
-
-    static void Pause(ConsoleUI ui, IsoBuilderOptions opts)
-    {
-        if (opts.Silent || opts.NoPrompt) return;
-        ui.WriteLine(string.Empty);
-        ui.WriteLine("Press ENTER to exit...");
-        Console.ReadLine();
-    }
-}
-
-static class BuildConfigFactory
-{
-    public static BuildConfig? Create(IsoBuilderOptions opts, string projectDir, ConsoleUI ui, BuildLogger logger)
-    {
-        string bootDir = !string.IsNullOrEmpty(opts.BootDir)
-            ? Path.GetFullPath(opts.BootDir)
-            : Path.GetFullPath(Path.Combine(projectDir, "boot"));
-
-        string isoDir = !string.IsNullOrEmpty(opts.IsoDir)
-            ? Path.GetFullPath(opts.IsoDir)
-            : Path.GetFullPath(Path.Combine(projectDir, "iso_root"));
-
-        string bootBinPath = Path.Combine(bootDir, BuildPaths.BootBinFilename);
-        string efiImgPath = Path.Combine(bootDir, BuildPaths.EfiImgFilename);
-
-        string isoOutputPath = !string.IsNullOrEmpty(opts.Output)
-            ? Path.GetFullPath(opts.Output)
-            : Path.GetFullPath(Path.Combine(projectDir, "output.iso"));
-
-        string volSource = !string.IsNullOrEmpty(opts.VolumeId)
-            ? opts.VolumeId
-            : (Path.GetFileName(projectDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? "BUILDISO");
-
-        string volumeId = VolumeIdHelper.Normalize(volSource, logger);
-        BootPriorityMode bootPriority = ParseBootPriority(opts.BootPriority);
-
-        bool includeUefi, biosEnabled;
-        if (opts.UefiOnly) { includeUefi = true; biosEnabled = false; }
-        else if (opts.BiosOnly) { includeUefi = false; biosEnabled = true; }
-        else if (opts.Uefi) { includeUefi = true; biosEnabled = true; }
-        else { includeUefi = false; biosEnabled = true; }
-
-        if (!opts.NoPrompt && !opts.Silent && !opts.BiosOnly && !opts.UefiOnly && !opts.Explicit.Contains("uefi"))
-        {
-            ui.Write("Include UEFI? (y/N): ");
-            string u = Console.ReadLine() ?? string.Empty;
-            includeUefi = PromptHelper.ParseYesNo(u);
-            biosEnabled = true;
-
-            if (includeUefi && !File.Exists(efiImgPath))
-            {
-                ui.WriteLine($"Error: UEFI selected but efiboot.img not found: {efiImgPath}");
-                return null;
-            }
-
-            if (includeUefi && !opts.SecureBoot)
-            {
-                ui.Write("Enable Secure Boot? (y/N): ");
-                string s = Console.ReadLine() ?? string.Empty;
-                bool sb = PromptHelper.ParseYesNo(s);
-                return BuildAndValidate(opts, projectDir, bootDir, isoDir, bootBinPath, efiImgPath,
-                    isoOutputPath, volumeId, includeUefi, biosEnabled, sb, bootPriority, ui, logger);
-            }
+            ui.WriteLine($"BuildIso {BuildPaths.AppVersion}");
+            return ExitCodes.Success;
         }
 
-        bool secureBoot = opts.SecureBoot && includeUefi;
-        if (opts.SecureBoot && !includeUefi)
-            logger.Warn("Secure Boot requested via --secureboot but UEFI is disabled; ignoring Secure Boot.");
+        if (cli.Init)
+        {
+            if (cli.Errors.Count > 0) return ReportArgumentErrors(cli.Errors, ui);
+            return RunInit(cli, ui);
+        }
 
-        return BuildAndValidate(opts, projectDir, bootDir, isoDir, bootBinPath, efiImgPath,
-            isoOutputPath, volumeId, includeUefi, biosEnabled, secureBoot, bootPriority, ui, logger);
+        if (string.IsNullOrWhiteSpace(cli.ConfigPath))
+        {
+            string candidate = Path.Combine(ResolveProject(cli.ProjectDir), DefaultConfigName);
+            if (File.Exists(candidate)) cli = cli with { ConfigPath = candidate };
+        }
+
+        IsoBuilderOptions opts = ConfigFileLoader.Merge(cli);
+        if (opts.Errors.Count > 0) return ReportArgumentErrors(opts.Errors, ui);
+
+        if (!opts.Silent)
+            foreach (string warning in opts.Warnings)
+                ui.WriteLine($"[WARN]  {warning}");
+
+        if (!string.IsNullOrEmpty(opts.InspectPath)) return IsoTools.Inspect(opts.InspectPath, ui);
+        if (!string.IsNullOrEmpty(opts.VerifyIsoPath)) return IsoTools.Verify(opts.VerifyIsoPath, ui, opts, Interrupt.Token);
+        if (!string.IsNullOrEmpty(opts.CompareIsoPath)) return IsoTools.Compare(opts.CompareIsoPath, opts.CompareIsoPath2, ui, Interrupt.Token);
+
+        return Build(opts, ui);
     }
 
-    static BootPriorityMode ParseBootPriority(string value) => value.Trim().ToLowerInvariant() switch
+    static int ReportArgumentErrors(IReadOnlyList<string> errors, ConsoleUI ui)
+    {
+        foreach (string error in errors) ui.Error($"Error: {error}");
+        ui.Error("Run 'BuildIso help' to see the available options.");
+        return ExitCodes.InvalidArguments;
+    }
+
+    static string ResolveProject(string value)
+    {
+        string full = string.IsNullOrWhiteSpace(value)
+            ? Path.GetFullPath(Environment.CurrentDirectory)
+            : Path.GetFullPath(value);
+        return Path.TrimEndingDirectorySeparator(full);
+    }
+
+    static long ReadEnvironmentEpoch()
+    {
+        string? text = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
+        if (string.IsNullOrWhiteSpace(text)) return -1;
+        if (long.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long value) && value >= 0 && value <= MaxEpoch)
+            return value;
+        return -1;
+    }
+
+    static BootPriorityMode ParseBootPriority(string value) => value switch
     {
         "uefi" => BootPriorityMode.PreferUefi,
         "bios" => BootPriorityMode.PreferBios,
         _ => BootPriorityMode.Auto
     };
 
-    static PathCollisionMode ParseCollision(string value) => value.Trim().ToLowerInvariant() switch
+    static PathCollisionMode ParseCollisionMode(string value) => value switch
     {
         "fail" => PathCollisionMode.Fail,
         "skip" => PathCollisionMode.Skip,
         _ => PathCollisionMode.Rename
     };
 
-    static long ResolveEpoch(IsoBuilderOptions opts)
+    static int RunInit(IsoBuilderOptions opts, ConsoleUI ui)
     {
-        if (opts.SourceDateEpoch >= 0) return opts.SourceDateEpoch;
-        string? env = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
-        if (!string.IsNullOrWhiteSpace(env)
-            && long.TryParse(env.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed)
-            && parsed >= 0 && parsed <= 4_102_444_799L)
-            return parsed;
-        return 946684800L;
+        try
+        {
+            string root = ResolveProject(opts.ProjectDir);
+            string name = Path.GetFileName(root);
+            if (string.IsNullOrEmpty(name)) name = "BuildIso";
+
+            Directory.CreateDirectory(root);
+            foreach (string sub in new[] { "boot", "iso", BuildPaths.PluginsDirName })
+            {
+                string dir = Path.Combine(root, sub);
+                bool existed = Directory.Exists(dir);
+                Directory.CreateDirectory(dir);
+                ui.WriteLine(existed ? $"Kept existing directory: {dir}" : $"Created directory: {dir}");
+            }
+
+            string configPath = Path.Combine(root, DefaultConfigName);
+            if (File.Exists(configPath))
+            {
+                ui.WriteLine($"Kept existing file: {configPath}");
+            }
+            else
+            {
+                var sample = new Dictionary<string, object>
+                {
+                    ["Output"] = name + ".iso",
+                    ["VolumeId"] = VolumeIdHelper.Normalize(name),
+                    ["Uefi"] = false,
+                    ["Manifest"] = true
+                };
+                File.WriteAllText(configPath, JsonSerializer.Serialize(sample, new JsonSerializerOptions { WriteIndented = true }), BuildLogger.Utf8NoBom);
+                ui.WriteLine($"Created file: {configPath}");
+            }
+
+            ui.WriteLine("Put boot.bin (and efiboot.img for UEFI) in 'boot' and the ISO content in 'iso', then run BuildIso.");
+            return ExitCodes.Success;
+        }
+        catch (Exception ex)
+        {
+            ui.Error($"Error: cannot initialize the project: {ex.Message}");
+            return ExitCodes.Error;
+        }
     }
 
-    static BuildConfig? BuildAndValidate(
-        IsoBuilderOptions opts, string projectDir, string bootDir, string isoDir,
-        string bootBinPath, string efiImgPath, string isoOutputPath,
-        string volumeId, bool includeUefi, bool biosEnabled, bool secureBoot,
-        BootPriorityMode bootPriority, ConsoleUI ui, BuildLogger logger)
+    static int Build(IsoBuilderOptions opts, ConsoleUI ui)
     {
-        if (!Directory.Exists(bootDir))
+        string projectDir = ResolveProject(opts.ProjectDir);
+        if (!Directory.Exists(projectDir))
         {
-            ui.WriteLine($"Error: Boot directory not found: {bootDir}");
-            return null;
-        }
-        if (!Directory.Exists(isoDir))
-        {
-            ui.WriteLine($"Error: ISO root directory not found: {isoDir}");
-            return null;
-        }
-        if (biosEnabled && !File.Exists(bootBinPath))
-        {
-            ui.WriteLine($"Error: boot.bin not found: {bootBinPath}");
-            return null;
-        }
-        if (includeUefi && !File.Exists(efiImgPath))
-        {
-            ui.WriteLine($"Error: efiboot.img not found: {efiImgPath}");
-            return null;
+            ui.Error($"Error: project directory not found: {projectDir}");
+            return ExitCodes.InvalidArguments;
         }
 
-        string? outputParent = Path.GetDirectoryName(isoOutputPath);
-        bool mutating = !opts.DryRun && !opts.Check;
-        if (mutating && !string.IsNullOrEmpty(outputParent) && !Directory.Exists(outputParent))
+        string Resolve(string value, string fallback)
         {
-            try { Directory.CreateDirectory(outputParent); }
-            catch (Exception ex) { ui.WriteLine($"Error: Cannot create output directory: {ex.Message}"); return null; }
+            if (string.IsNullOrWhiteSpace(value)) return fallback;
+            return Path.IsPathRooted(value)
+                ? Path.GetFullPath(value)
+                : Path.GetFullPath(Path.Combine(projectDir, value));
         }
 
-        string outputDir = outputParent ?? projectDir;
+        string projectName = Path.GetFileName(projectDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (string.IsNullOrEmpty(projectName)) projectName = "BuildIso";
+
+        var logger = new BuildLogger(projectDir, string.IsNullOrWhiteSpace(opts.LogPath) ? null : Resolve(opts.LogPath, string.Empty), opts.NoLog);
+        foreach (string warning in opts.Warnings) logger.Warn(warning);
+
+        string bootDir = Resolve(opts.BootDir, Path.Combine(projectDir, "boot"));
+        string isoDir = Resolve(opts.IsoDir, Path.Combine(projectDir, "iso"));
+        string output = Resolve(opts.Output, Path.Combine(projectDir, projectName + ".iso"));
+        string outputDir = Path.GetDirectoryName(output) ?? projectDir;
+        string bootBin = Path.Combine(bootDir, BuildPaths.BootBinFilename);
+        string efiImg = Path.Combine(bootDir, BuildPaths.EfiImgFilename);
         string manifestPath = Path.Combine(outputDir, BuildPaths.ManifestFilename);
         string readmePath = Path.Combine(outputDir, BuildPaths.ReadmeFilename);
-        string cachePath = string.IsNullOrEmpty(opts.CachePath) ? string.Empty : Path.GetFullPath(opts.CachePath);
+        string cachePath = Resolve(opts.CachePath, Path.Combine(projectDir, ".buildiso.cache.json"));
+        string reportPath = Resolve(opts.JsonReportPath, string.Empty);
 
-        var reserved = new HashSet<string>(PathComparer.Instance)
+        bool includeUefi = !opts.BiosOnly && (opts.Uefi || opts.UefiOnly);
+        bool biosEnabled = !opts.UefiOnly;
+
+        long epoch = opts.SourceDateEpoch;
+        if (opts.Reproducible && epoch < 0)
         {
-            isoOutputPath,
-            isoOutputPath + ".tmp",
-            isoOutputPath + ".bak",
-            isoOutputPath + ".failed",
-            isoOutputPath + ".lock",
+            epoch = ReadEnvironmentEpoch();
+            if (epoch < 0)
+            {
+                epoch = FallbackEpoch;
+                logger.Log("No --source-date-epoch or SOURCE_DATE_EPOCH was given; using 2000-01-01T00:00:00Z.");
+            }
+        }
+
+        string volumeId = string.IsNullOrWhiteSpace(opts.VolumeId)
+            ? VolumeIdHelper.Normalize(projectName)
+            : VolumeIdHelper.Normalize(opts.VolumeId, logger);
+
+        var reserved = new HashSet<string>(PathComparer.Instance);
+        var reservedCandidates = new List<string>
+        {
+            output,
+            output + ".tmp",
+            output + ".bak",
+            output + ".failed",
+            output + ".lock",
             manifestPath,
             manifestPath + ".tmp",
             readmePath,
             readmePath + ".tmp",
-            Path.GetFullPath(logger.LogPath)
+            logger.LogPath,
+            cachePath,
+            cachePath + ".tmp"
         };
-        if (!string.IsNullOrEmpty(opts.JsonReportPath))
+        if (reportPath.Length > 0)
         {
-            string reportPath = Path.GetFullPath(opts.JsonReportPath);
-            reserved.Add(reportPath);
-            reserved.Add(reportPath + ".tmp");
+            reservedCandidates.Add(reportPath);
+            reservedCandidates.Add(reportPath + ".tmp");
         }
-        if (cachePath.Length > 0)
-        {
-            reserved.Add(cachePath);
-            reserved.Add(cachePath + ".tmp");
-        }
+        if (!string.IsNullOrWhiteSpace(opts.ConfigPath)) reservedCandidates.Add(opts.ConfigPath);
+        foreach (string candidate in reservedCandidates)
+            if (!string.IsNullOrEmpty(candidate)) reserved.Add(Path.GetFullPath(candidate));
 
-        int threads = opts.Threads > 0 ? opts.Threads : 1;
-
-        return new BuildConfig
+        var cfg = new BuildConfig
         {
             ProjectDir = projectDir,
             BootDir = bootDir,
             IsoDir = isoDir,
-            BootBinPath = bootBinPath,
-            EfiImgPath = efiImgPath,
-            IsoOutputPath = isoOutputPath,
-            TempIsoPath = isoOutputPath + ".tmp",
-            BackupIsoPath = isoOutputPath + ".bak",
-            FailedIsoPath = isoOutputPath + ".failed",
-            LockPath = isoOutputPath + ".lock",
+            BootBinPath = bootBin,
+            EfiImgPath = efiImg,
+            IsoOutputPath = output,
+            TempIsoPath = output + ".tmp",
+            BackupIsoPath = output + ".bak",
+            FailedIsoPath = output + ".failed",
+            LockPath = output + ".lock",
             ManifestPath = manifestPath,
             ReadmePath = readmePath,
             CachePath = cachePath,
             VolumeId = volumeId,
             IncludeUefi = includeUefi,
             BiosEnabled = biosEnabled,
-            SecureBoot = secureBoot,
+            SecureBoot = opts.SecureBoot,
             Strict = opts.Strict,
             DeepVerify = opts.DeepVerify,
             Reproducible = opts.Reproducible,
-            SourceDateEpoch = ResolveEpoch(opts),
+            SourceDateEpoch = epoch,
             ExpectSha256 = opts.ExpectSha256,
-            Threads = threads,
-            BootPriority = bootPriority,
-            CollisionMode = opts.Strict ? PathCollisionMode.Fail : ParseCollision(opts.CollisionPolicy),
+            Threads = opts.Threads > 0 ? opts.Threads : Math.Clamp(Environment.ProcessorCount, 1, 8),
+            BootPriority = ParseBootPriority(opts.BootPriority),
+            CollisionMode = ParseCollisionMode(opts.CollisionPolicy),
             ExcludePatterns = opts.ExcludePatterns,
             IncludePatterns = opts.IncludePatterns,
             ReservedPaths = reserved,
@@ -5441,5 +5978,328 @@ static class BuildConfigFactory
             MaxDepth = opts.MaxDepth > 0 ? opts.MaxDepth : 64,
             ManifestEnabled = opts.Manifest
         };
+
+        if (!Directory.Exists(isoDir))
+        {
+            string message = $"ISO content directory not found: {isoDir}";
+            logger.Error(message);
+            ui.Error($"Error: {message}");
+            return ExitCodes.PreflightFailed;
+        }
+
+        if (biosEnabled && !File.Exists(bootBin))
+        {
+            string message = $"BIOS boot image not found: {bootBin}";
+            logger.Error(message);
+            ui.Error($"Error: {message}");
+            return ExitCodes.PreflightFailed;
+        }
+
+        if (includeUefi && !File.Exists(efiImg))
+        {
+            string message = $"UEFI boot image not found: {efiImg}";
+            logger.Error(message);
+            ui.Error($"Error: {message}");
+            return ExitCodes.PreflightFailed;
+        }
+
+        using var timeout = new CancellationTokenSource();
+        if (opts.TimeoutSeconds > 0) timeout.CancelAfter(TimeSpan.FromSeconds(opts.TimeoutSeconds));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(Interrupt.Token, timeout.Token);
+
+        var plugins = new PluginManager(opts.NoPrompt, opts.Silent);
+        plugins.Configure(opts, logger);
+        plugins.LoadFromDirectory(Path.Combine(projectDir, BuildPaths.PluginsDirName), logger, ui);
+
+        var ctx = new BuildContext(cfg, opts, ui, logger, plugins, linked.Token);
+        if (opts.DeepVerify && !opts.Check && !opts.DryRun)
+            ctx.HashCache = HashCache.Load(cachePath, logger);
+
+        PrintBanner(ctx);
+        logger.Log($"BuildIso {BuildPaths.AppVersion} started for project {projectDir}.");
+
+        BuildPipeline pipeline = BuildPipeline.CreateDefault();
+        pipeline.Steps.Insert(1, new StepPrepareOutput());
+
+        try
+        {
+            plugins.OnBeforeBuild(ctx);
+
+            int stageIndex = 0;
+            foreach (IBuildStep step in pipeline.Steps)
+            {
+                stageIndex++;
+                if (ctx.State.Failed) break;
+
+                if (ctx.CancellationToken.IsCancellationRequested)
+                {
+                    ctx.State.Cancel("Build cancelled.");
+                    ctx.State.FailedStep = step.Name;
+                    break;
+                }
+
+                if (BuildPipeline.IsSkipped(step, opts))
+                {
+                    ctx.State.Steps.Add(new StepResult { Name = step.Name, Status = "skipped" });
+                    if (!opts.Silent) ui.WriteLine($"Stage {stageIndex}/{pipeline.Steps.Count}: {step.Name} — skipped");
+                    continue;
+                }
+
+                if (step is StepFinalize && cfg.Strict && logger.WarningCount > 0)
+                {
+                    ctx.State.FailValidation($"Strict mode: {logger.WarningCount} warning(s) were logged (see the log for details).");
+                    ctx.State.FailedStep = step.Name;
+                    ctx.State.Steps.Add(new StepResult { Name = step.Name, Status = "failed", Message = ctx.State.FailureMessage });
+                    break;
+                }
+
+                RunStep(ctx, step, stageIndex, pipeline.Steps.Count);
+            }
+
+            if (ctx.State.Failed
+                && ctx.State.Status == BuildStatus.Cancelled
+                && timeout.IsCancellationRequested
+                && !Interrupt.IsCancellationRequested)
+            {
+                ctx.State.TimedOut = true;
+                ctx.State.FailureMessage = $"Build timed out after {opts.TimeoutSeconds} s (--timeout).";
+            }
+
+            if (ctx.State.Failed && ctx.State.OutputInstalled && !BuildPipeline.IsPreBuild(ctx.State.FailedStep))
+                IsoBuilderService.Rollback(ctx);
+
+            plugins.OnAfterBuild(ctx);
+            if (ctx.State.Failed && ctx.State.FailedStep.Length == 0) ctx.State.FailedStep = "AfterBuild";
+        }
+        finally
+        {
+            try { ctx.OutputLock?.Dispose(); }
+            catch { }
+            ctx.OutputLock = null;
+            ctx.HashCache?.Save(logger);
+        }
+
+        if (reportPath.Length > 0) BuildReportWriter.Write(reportPath, ctx);
+
+        PrintSummary(ctx);
+        return ExitCodeFor(ctx.State);
+    }
+
+    static void RunStep(BuildContext ctx, IBuildStep step, int stageIndex, int stageCount)
+    {
+        var watch = Stopwatch.StartNew();
+        string name = step.Name;
+        if (!ctx.Opts.Silent) ctx.Ui.WriteLine($"Stage {stageIndex}/{stageCount}: {name}...");
+
+        ctx.Plugins.OnStepExecuting(ctx, step);
+
+        if (!ctx.State.Failed)
+        {
+            try
+            {
+                step.Execute(ctx);
+            }
+            catch (OperationCanceledException)
+            {
+                ctx.State.Cancel("Build cancelled.");
+            }
+            catch (Exception ex)
+            {
+                ctx.State.Fail($"Step {name} failed: {ex.Message}");
+                ctx.Logger.Error($"Step {name} exception: {ex}");
+            }
+        }
+
+        ctx.Plugins.OnStepExecuted(ctx, step);
+        watch.Stop();
+
+        string status = "success";
+        string message = string.Empty;
+        if (ctx.State.Failed)
+        {
+            if (ctx.State.FailedStep.Length == 0) ctx.State.FailedStep = name;
+            status = ctx.State.Status == BuildStatus.Cancelled ? "cancelled" : "failed";
+            message = ctx.State.FailureMessage;
+        }
+
+        ctx.State.Steps.Add(new StepResult
+        {
+            Name = name,
+            Status = status,
+            Seconds = watch.Elapsed.TotalSeconds,
+            Message = message
+        });
+
+        if (!ctx.Opts.Silent)
+        {
+            string result = status == "success" ? "passed" : status;
+            string files = $"{ctx.State.ProcessedFiles}/{ctx.State.TotalFiles} files";
+            string size = ctx.State.ActualSizeBytes > 0 ? TextSanitizer.FormatBytes(ctx.State.ActualSizeBytes) : "size pending";
+            string verified = ctx.State.VerifyPassed ? "verified" : "not verified";
+            ctx.Ui.WriteLine($"Stage {stageIndex}/{stageCount}: {name} {result} in {TextSanitizer.FormatDuration(watch.Elapsed.TotalSeconds)} · {files} · {size} · {verified}");
+        }
+    }
+
+    static void PrintBanner(BuildContext ctx)
+    {
+        if (ctx.Opts.Silent) return;
+
+        BuildConfig cfg = ctx.Config;
+        string boot = cfg.BiosEnabled && cfg.IncludeUefi ? "BIOS + UEFI" : cfg.IncludeUefi ? "UEFI" : "BIOS";
+        string mode = ctx.Opts.Check ? "check" : ctx.Opts.DryRun ? "dry run" : "build";
+
+        ctx.Ui.WriteLine($"BuildIso {BuildPaths.AppVersion}");
+        ctx.Ui.WriteLine($"Project  : {cfg.ProjectDir}");
+        ctx.Ui.WriteLine($"ISO root : {cfg.IsoDir}");
+        ctx.Ui.WriteLine($"Boot dir : {cfg.BootDir}");
+        ctx.Ui.WriteLine($"Output   : {cfg.IsoOutputPath}");
+        ctx.Ui.WriteLine($"Boot     : {boot}");
+        ctx.Ui.WriteLine($"Mode     : {mode}");
+    }
+
+    static void PrintSummary(BuildContext ctx)
+    {
+        BuildState state = ctx.State;
+        ConsoleUI ui = ctx.Ui;
+        IsoBuilderOptions opts = ctx.Opts;
+        BuildLogger logger = ctx.Logger;
+
+        if (state.Failed)
+        {
+            string label = state.Status switch
+            {
+                BuildStatus.Cancelled => "Cancelled",
+                BuildStatus.ValidationFailed => "Validation failed",
+                _ => "Failed"
+            };
+            string step = state.FailedStep.Length > 0 ? $" (step: {state.FailedStep})" : string.Empty;
+            ui.Error($"{label}{step}: {TextSanitizer.Clean(state.FailureMessage)}");
+            if (!opts.Silent && !opts.NoLog) ui.WriteLine($"Log: {logger.LogPath}");
+            return;
+        }
+
+        if (opts.Silent) return;
+
+        if (opts.Check)
+        {
+            ui.WriteLine("Preflight checks passed.");
+        }
+        else if (opts.DryRun)
+        {
+            ui.WriteLine($"Dry run completed: the ISO layout is valid ({TextSanitizer.FormatBytes(state.ExactSizeBytes)}).");
+        }
+        else
+        {
+            ui.WriteLine($"ISO created : {ctx.Config.IsoOutputPath}");
+            ui.WriteLine($"Size        : {TextSanitizer.FormatBytes(state.ActualSizeBytes)}");
+            if (state.IsoSha256.Length > 0) ui.WriteLine($"SHA-256     : {state.IsoSha256}");
+            ui.WriteLine($"Build time  : {state.BuildSeconds.ToString("F1", CultureInfo.InvariantCulture)} s ({state.BuildSpeedMbPerSec.ToString("F1", CultureInfo.InvariantCulture)} MB/s)");
+            if (state.BackupPath.Length > 0 && opts.KeepBackup && File.Exists(state.BackupPath))
+                ui.WriteLine($"Backup      : {state.BackupPath}");
+        }
+
+        if (logger.WarningCount > 0)
+        {
+            string where = opts.NoLog ? string.Empty : $" (see {logger.LogPath})";
+            ui.WriteLine($"Warnings    : {logger.WarningCount}{where}");
+        }
+    }
+
+    static void PrintHelp(ConsoleUI ui)
+    {
+        var lines = new List<string>
+        {
+            $"BuildIso {BuildPaths.AppVersion}",
+            string.Empty,
+            "Usage:",
+            "  BuildIso [options]",
+            "  BuildIso init [-p <dir>]",
+            "  BuildIso --inspect <iso>",
+            "  BuildIso --verify-iso <iso>",
+            "  BuildIso help | version",
+            string.Empty,
+            "Boolean options accept an optional value, for example --manifest=false.",
+            "Relative paths are resolved against the project directory.",
+            string.Empty,
+            "Paths:",
+            "  -p, --project <dir>        Project directory (default: current directory)",
+            "  -b, --boot <dir>           Directory holding boot.bin and efiboot.img (default: <project>/boot)",
+            "  -i, --iso <dir>            Directory whose content goes into the ISO (default: <project>/iso)",
+            "  -o, --output <file>        Output ISO file (default: <project>/<project name>.iso)",
+            "  -V, --volume-id <id>       Volume identifier (default: project name)",
+            "      --config <file>        JSON configuration file (default: <project>/buildiso.json when present)",
+            "      --profile <name>       development, release, reproducible or ci",
+            string.Empty,
+            "Boot:",
+            "      --uefi                 Embed the UEFI image next to the BIOS image",
+            "      --uefi-only            UEFI boot only",
+            "      --bios-only            BIOS boot only",
+            "      --boot-priority <p>    auto, uefi or bios (first El Torito entry)",
+            "      --secureboot           Check Secure Boot readiness of EFI/BOOT/BOOTX64.EFI",
+            "      --allow-unknown-boot   Continue when boot.bin is not recognized",
+            "      --boot-test            Boot the result in QEMU after the build",
+            "      --qemu <path>          Path to qemu-system-x86_64",
+            "      --ovmf <path>          OVMF firmware image for the UEFI boot test",
+            "      --boot-test-timeout <s>  Seconds to keep the virtual machine running (default: 20)",
+            string.Empty,
+            "Verification and output:",
+            "      --manifest             Write MANIFEST.SHA256SUMS next to the ISO",
+            "      --deep-verify          Compare the ISO content with the hashed source files",
+            "      --expect-sha256 <hex>  Fail when the ISO hash differs from this value",
+            "      --reproducible         Normalize timestamps for byte-identical output",
+            "      --source-date-epoch <n>  Unix time used by --reproducible (default: SOURCE_DATE_EPOCH)",
+            "      --no-overwrite         Fail when the output file already exists",
+            "      --keep-backup          Keep the previous ISO as .bak after a successful build",
+            "      --cache <file>         Hash cache file (default: <project>/.buildiso.cache.json)",
+            string.Empty,
+            "Modes:",
+            "      --check                Run preflight checks only",
+            "      --dry-run              Simulate the ISO layout in memory without writing it",
+            "      --strict               Treat logged warnings as a failure",
+            "      --fix-safe             Apply safe fixes such as creating the output directory",
+            string.Empty,
+            "Content selection:",
+            "      --include <glob>       Only add matching files (repeatable)",
+            "      --exclude <glob>       Skip matching files and directories (repeatable)",
+            "      --collision-policy <p> rename, fail or skip when ISO names collide",
+            string.Empty,
+            "Limits:",
+            "      --max-size <MB>        Maximum ISO size",
+            "      --max-file-size <MB>   Maximum size of a single file",
+            "      --max-files <n>        Maximum number of files",
+            "      --max-depth <n>        Maximum directory depth",
+            "      --timeout <s>          Abort the build after this many seconds",
+            "      --threads <n>          Hashing threads (1 to 64)",
+            string.Empty,
+            "Plugins:",
+            "  -Pu, --plugin <name>       Allow a plugin by type name (repeatable)",
+            "      --plugin-hash <Name=sha256>  Pin a plugin assembly hash (repeatable)",
+            "      --require-plugin-hash  Refuse plugins without a hash pin",
+            "      --plugin-strict        Fail the build when a plugin fails",
+            "      --plugin-timeout <s>   Per-call plugin timeout (default: 30)",
+            "      --plugins-off          Do not load any plugin",
+            string.Empty,
+            "Console and reports:",
+            "      --silent               Suppress console output",
+            "      --verbose              Show informational messages",
+            "      --no-prompt            Never ask questions",
+            "      --no-spinner           Hide the spinner",
+            "      --no-progress          Hide progress output",
+            "      --no-log               Do not write the log file",
+            "      --log <file>           Log file (default: <project>/buildiso.log)",
+            "      --json-report <file>   Write a build report",
+            "      --report-format <f>    json, junit, sarif or html",
+            string.Empty,
+            "Inspection:",
+            "      --inspect <iso>        Print the structure and boot catalog of an ISO",
+            "      --compare <iso1> <iso2> Compare file paths, sizes and SHA-256 hashes",
+            "      --verify-iso <iso>     Verify an ISO and its manifest when present",
+            string.Empty,
+            "Exit codes:",
+            $"  {ExitCodes.Success} success, {ExitCodes.Error} error, {ExitCodes.InvalidArguments} invalid arguments, {ExitCodes.PreflightFailed} preflight failed,",
+            $"  {ExitCodes.ValidationFailed} validation failed, {ExitCodes.Cancelled} cancelled, {ExitCodes.BootTestFailed} boot test failed"
+        };
+
+        ui.WriteLine(string.Join(Environment.NewLine, lines));
     }
 }
