@@ -86,7 +86,7 @@ Each release includes an official SHA256 checksum. Developers should verify the 
 
 Example (v2027.3 win64):
 
-sha256:29935623dd26876704c161a97bd23f3990072c9e27ff62eb1f5e01605aa64cca
+sha256:f77eab1092a39a55845ffc478fb2794f63ec22279c43655748ddc9a63a10b7d2
 
 
 If the hash does not match, do not run the file, to see for macOS x64, macOS amd64 and linux x64 go to release after check the line sha256 of assets on GitHub.
