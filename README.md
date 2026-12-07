@@ -21,7 +21,6 @@
 ## 3,100 downloads! v2027.4 coming soon (everytime big major updates)! Tell me your suggestions at BuildIso@proton.me! (LBA is now here in v2027.2!)
 To avoid any confusion. Please say "BuildIso the ISO generator" when referring to the ISO generator, and "BuildIsoOrg" when referring to the GitHub organization. Generally, saying "BuildIso" refers to the GitHub organization and its website, not just the ISO generator. 
 
-For the v2027.4 the update website will come tomorrow. (install.buildiso.com and buildiso.com)
 # BuildIso
 No way! Iso generator?
 # BuildIso – A Powerful ISO Builder for OSDev
