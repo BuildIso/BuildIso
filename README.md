@@ -220,7 +220,7 @@ BuildIso@proton.me
 
 ## SHA256 Checksum
 
-The official SHA256 hash of the v2027.3 win64 executable (as verified on GitHub) is: sha256:29935623dd26876704c161a97bd23f3990072c9e27ff62eb1f5e01605aa64cca This checksum corresponds to the BuildIso v2027.3 win64 release file.
+The official SHA256 hash of the v2027.3 win64 executable (as verified on GitHub) is: sha256:f77eab1092a39a55845ffc478fb2794f63ec22279c43655748ddc9a63a10b7d2 This checksum corresponds to the BuildIso v2027.3 win64 release file.
 
 ---
 
