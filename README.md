@@ -17,6 +17,11 @@
 
 ---
 <a href="https://docs.buildiso.com/forum/AqER8_An">Why BuildIso changed the created_at in github.com/BuildIso/BuildIso?</a>
+
+# Description
+BuildIso is a cross-platform C# / .NET command-line (CLI) tool to create standard and bootable ISO 9660 / El Torito disk images directly from a local folder.
+BuildIso runs on Windows x64, Linux x64, and macOS ARM64/x64 without external native dependencies like `mkisofs`, `xorriso`, or `oscdimg`. It supports custom volume labels, BIOS/UEFI boot images, and automated CI/CD.
+
 # Big news
 ## 3,100 downloads! v2027.4 coming soon (everytime big major updates)! Tell me your suggestions at BuildIso@proton.me! (LBA is now here in v2027.2!)
 To avoid any confusion. Please say "BuildIso the ISO generator" when referring to the ISO generator, and "BuildIsoOrg" when referring to the GitHub organization. Generally, saying "BuildIso" refers to the GitHub organization and its website, not just the ISO generator. 
