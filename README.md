@@ -212,7 +212,7 @@ Planned improvements and enhancements coming soon.
 
 ## Contact
 
-BuildIso@proton.me
+BuildIso@proton.me or report@buildiso.com for 'not-good' contents.
 
 ---
 
