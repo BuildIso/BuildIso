@@ -233,7 +233,7 @@ The official SHA256 hash of the v2027.3 win64 executable (as verified on GitHub)
 BuildIso Pro adds advanced features for power users.
 BuildIsoPro.exe is now available it costs 4.99€ EUR Link :
 https://srcfrcg.itch.io/buildisopro
-BuildIso Pro is MIT
+BuildIso Pro is license MIT
 
 ---
 
