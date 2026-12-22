@@ -148,7 +148,7 @@ What do you want, with -p and -b (see BuildIso options)
 BuildIso:
 
 1. Open cmd.exe
-2. Type BuildIso.exe -p "C:\MyOS" -b "C:\MyOS\boot" -i "C:\MyOS\iso_root" -o "C:\MyOS\output.iso" -V "MYOS" --verbose
+2. Type ``BuildIso.exe -p "C:\MyOS" -b "C:\MyOS\boot" -i "C:\MyOS\iso_root" -o "C:\MyOS\output.iso" -V "MYOS" --verbose``
 3. BuildIso generate a .iso named:
 
 output.iso
