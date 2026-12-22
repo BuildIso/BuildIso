@@ -147,11 +147,9 @@ What do you want, with -p and -b (see BuildIso options)
 
 BuildIso:
 
-1. Reads the project directory. 
-2. Extracts the project name  
-3. Recursively adds all files from `iso_root/`  
-4. Loads `boot/boot.bin` as the El Torito boot image  
-5. Generates a bootable ISO named:
+1. Open cmd.exe
+2. Type BuildIso.exe -p "C:\MyOS" -b "C:\MyOS\boot" -i "C:\MyOS\iso_root" -o "C:\MyOS\output.iso" -V "MYOS" --verbose
+3. BuildIso generate a .iso named:
 
 output.iso
 
@@ -160,10 +158,12 @@ in the project.
 
 ---
 
-## Requirements (if you double-click the exe directly)
+## Requirements
  
 - A valid 512‑byte or 2048-byte bootloader (`boot.bin`)  
-- A populated `iso_root/` directory  
+- BuildIso.exe
+- You don't need .NET runtime because BuildIso include one directly
+- BuildIso can run on very low-entry computers
 
 ---
 
