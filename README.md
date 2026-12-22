@@ -137,25 +137,9 @@ Just one `executable` dropped into your project folder.
 
 ---
 
-## Project Structure (if you double-click the exe directly)
+## Project structure
 
-Your OS project should look like this:
-
-MyOS/
-
-├── BuildIso (executable)
-
-├── boot/
-
-│    └── boot.bin
-
-├── iso_root/
-
-    └── Your Files
-
-
-- `boot/boot.bin` → your 512‑byte (0x55AA) bootloader or your 2048-byte (El Torito no‑emulation) bootloader
-- `iso_root/` → all files to include in the ISO (kernel, config, etc.)
+What do you want, with -p and -b (see BuildIso options)
 
 ---
 
