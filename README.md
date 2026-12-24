@@ -177,7 +177,7 @@ Feel free to modify, fork, and improve.
 
 ## Credits
 
-Created by **htmluser-hub, srcfrcg, BuildIso**, with guidance and support from Copilot.  
+Created by **htmluser-hub, srcfrcg, BuildIso**, with guidance and support from Claude.  
 Designed to be simple, portable, and OSDev‑friendly. (solo dev)
 
 ---
