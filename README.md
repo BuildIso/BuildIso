@@ -35,75 +35,95 @@ No way! Iso generator?
 **BuildIso** is a powerful ISO Generator.  
 It includes a large CLI options like
 ```
-BuildIso init
-BuildIso -p [options]
+BuildIso 2027.3
 
--p, --project
--b, --boot
--i, --iso
--o, --output
--V, --volume-id
+Usage:
+  BuildIso [options]
+  BuildIso init [-p <dir>]
+  BuildIso --inspect <iso>
+  BuildIso --verify-iso <iso>
+  BuildIso help | version
 
---uefi              Add UEFI boot (in addition to BIOS)
---secureboot        Secure Boot note (requires --uefi)
---bios-only         BIOS-only boot
---uefi-only         UEFI-only boot
---boot-priority     Boot priority: bios|uefi|auto
+Boolean options accept an optional value, for example --manifest=false.
+Relative paths are resolved against the project directory.
 
---include           Include glob pattern
---exclude           Exclude glob pattern
---collision-policy  rename|fail|skip
---max-files         Maximum files to scan
---max-file-size     Maximum size per file
---max-depth         Maximum directory traversal depth
---max-size          Maximum generated ISO size
+Paths:
+  -p, --project <dir>        Project directory (default: current directory)
+  -b, --boot <dir>           Directory holding boot.bin and efiboot.img (default: <project>/boot)
+  -i, --iso <dir>            Directory whose content goes into the ISO (default: <project>/iso)
+  -o, --output <file>        Output ISO file (default: <project>/<project name>.iso)
+  -V, --volume-id <id>       Volume identifier (default: project name)
+      --config <file>        JSON configuration file (default: <project>/buildiso.json when present)
+      --profile <name>       development, release, reproducible or ci
 
---deep-verify       Verify ISO contents against source files
---inspect           Inspect an ISO image
---verify-iso        Verify an existing ISO
---check             Run validation checks only
---fix-safe          Apply safe automatic fixes
---expect-sha256     Expected final ISO SHA-256
+Boot:
+      --uefi                 Embed the UEFI image next to the BIOS image
+      --uefi-only            UEFI boot only
+      --bios-only            BIOS boot only
+      --boot-priority <p>    auto, uefi or bios (first El Torito entry)
+      --secureboot           Check Secure Boot readiness of EFI/BOOT/BOOTX64.EFI
+      --allow-unknown-boot   Continue when boot.bin is not recognized
+      --boot-test            Boot the result in QEMU after the build
+      --qemu <path>          Path to qemu-system-x86_64
+      --ovmf <path>          OVMF firmware image for the UEFI boot test
+      --boot-test-timeout <s>  Seconds to keep the virtual machine running (default: 20)
 
---manifest          Generate MANIFEST.SHA256SUMS
---cache             Hash cache file location
+Verification and output:
+      --manifest             Write MANIFEST.SHA256SUMS next to the ISO
+      --deep-verify          Compare the ISO content with the hashed source files
+      --expect-sha256 <hex>  Fail when the ISO hash differs from this value
+      --reproducible         Normalize timestamps for byte-identical output
+      --source-date-epoch <n>  Unix time used by --reproducible (default: SOURCE_DATE_EPOCH)
+      --no-overwrite         Fail when the output file already exists
+      --keep-backup          Keep the previous ISO as .bak after a successful build
+      --cache <file>         Hash cache file (default: <project>/.buildiso.cache.json)
 
---boot-test         Run QEMU boot test
---qemu              QEMU executable path
---ovmf              OVMF firmware path
---boot-test-timeout Boot test timeout in seconds
+Modes:
+      --check                Run preflight checks only
+      --dry-run              Simulate the ISO layout in memory without writing it
+      --strict               Treat logged warnings as a failure
+      --fix-safe             Apply safe fixes such as creating the output directory
 
---reproducible      Enable reproducible build mode
---source-date-epoch Fixed timestamp for reproducible builds
+Content selection:
+      --include <glob>       Only add matching files (repeatable)
+      --exclude <glob>       Skip matching files and directories (repeatable)
+      --collision-policy <p> rename, fail or skip when ISO names collide
 
---timeout           Maximum build duration
---no-overwrite      Refuse overwriting existing ISO
---keep-backup       Preserve previous ISO as .bak
+Limits:
+      --max-size <MB>        Maximum ISO size
+      --max-file-size <MB>   Maximum size of a single file
+      --max-files <n>        Maximum number of files
+      --max-depth <n>        Maximum directory depth
+      --timeout <s>          Abort the build after this many seconds
+      --threads <n>          Hashing threads (1 to 64)
 
---config            Load JSON configuration file
---profile           Profile: development|release|reproducible|ci
+Plugins:
+  -Pu, --plugin <name>       Allow a plugin by type name (repeatable)
+      --plugin-hash <Name=sha256>  Pin a plugin assembly hash (repeatable)
+      --require-plugin-hash  Refuse plugins without a hash pin
+      --plugin-strict        Fail the build when a plugin fails
+      --plugin-timeout <s>   Per-call plugin timeout (default: 30)
+      --plugins-off          Do not load any plugin
 
---plugins-off       Disable all plugins
--Pu, --plugin       Allow specific plugin by name
---plugin-hash       Pin plugin SHA-256 hash
---require-plugin-hash Require hash pin for all plugins
---plugin-strict     Fail build on plugin errors
---plugin-timeout    Plugin callback timeout
+Console and reports:
+      --silent               Suppress console output
+      --verbose              Show informational messages
+      --no-prompt            Never ask questions
+      --no-spinner           Hide the spinner
+      --no-progress          Hide progress output
+      --no-log               Do not write the log file
+      --log <file>           Log file (default: <project>/buildiso.log)
+      --json-report <file>   Write a build report
+      --report-format <f>    json, junit, sarif or html
 
---threads           Hashing worker threads
+Inspection:
+      --inspect <iso>        Print the structure and boot catalog of an ISO
+      --compare <iso1> <iso2> Compare file paths, sizes and SHA-256 hashes
+      --verify-iso <iso>     Verify an ISO and its manifest when present
 
---log               Write log file
---no-log            Disable log file generation
-
---silent            Suppress all output
---no-prompt         Skip interactive prompts
---no-spinner        Disable spinner
---no-progress       Disable progress indicators
---verbose           Verbose step output
-
-init                Initialize project structure in current directory
-version             Print version
-help                Print this help.
+Exit codes:
+  0 success, 1 error, 2 invalid arguments, 3 preflight failed,
+  4 validation failed, 5 cancelled, 6 boot test failed
 ```
 
 
