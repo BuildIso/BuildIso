@@ -23,7 +23,7 @@ What you expected BuildIso to do.
 * **Working directory:** (e.g., `C:\YourOS` — please note if it was a protected folder or run as Administrator)
 
 ## Security check
-* [ ] I am **not** reporting a security vulnerability, abuse, or illegal content (for reports, follow `.github/SECURITY.md` and email `report@buildiso.com`).
+* [ ] I am **not** reporting a security vulnerability, abuse, or illegal content (for reports, email `report@buildiso.com`).
 * [ ] I verified I downloaded BuildIso from an official source.
 
 ## Additional context
