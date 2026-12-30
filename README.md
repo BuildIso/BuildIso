@@ -138,6 +138,8 @@ For full documentation and step-by-step guides, see the [official documentation]
 ## Screenshots
 
 <p align="center">
+  <img width="348" height="326" alt="BuildIso Demo" src="assets/demo.mp4" />
+<p align="center">
   <img width="348" height="326" alt="BuildIso output" src="https://github.com/user-attachments/assets/e2b30e2d-5161-475f-86de-9e21e614b088" />
   <img width="400" alt="BuildIso CLI options" src="https://github.com/user-attachments/assets/fc2c3514-7346-4724-a7a8-91daf0a59430" />
 </p>
