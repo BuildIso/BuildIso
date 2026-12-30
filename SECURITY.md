@@ -1,112 +1,140 @@
 # Security Policy
 
-Security Policy
-Supported Versions
+This document outlines the security policy, supported versions, official distribution channels, integrity verification steps, and vulnerability disclosure process for **BuildIso**.
 
-Security updates apply only to the latest stable release of BuildIso. Older versions may not receive patches, fixes, or investigations unless the issue is critical and reproducible.
+---
 
-## Version	Supported
-v2026.2	Yes
-v2026.1 and older	No
-Scope of This Document
+## Supported Versions
 
-This Security Policy is intended for developers and contributors, not end-users. It covers:
+Security updates apply only to the latest stable release of BuildIso. Older versions may not receive patches, fixes, or investigations unless an issue is critical and reproducible.
 
-How to report vulnerabilities
+| Version | Supported |
+| :--- | :--- |
+| `v2027.3` (latest) | Yes |
+| `v2026.2` and older | No |
 
-How security issues are handled
+---
 
-Expectations for responsible disclosure
+## Scope of This Document
 
-Verification of legitimate sources
+This Security Policy is intended primarily for **developers, contributors, and security researchers**, not general end-users. It covers:
 
-Integrity checks for distributed binaries
+* How to report vulnerabilities privately
+* How security reports are triaged and handled
+* Expectations for responsible disclosure
+* Verification of official distribution sources
+* Integrity verification (SHA-256) for distributed binaries
 
-This document does not explain how to use BuildIso or how to run the executable.
+For step-by-step instructions on handling `BuildIso.exe`, safe working directories, and Windows-specific execution notes, see `(https://github.com/BuildIso/BuildIso/blob/main/MANIPULATION.md)[MANIPULATION.md]`.
 
-Reporting a Vulnerability
+---
 
-If you discover a security issue, follow responsible disclosure:
+## Reporting a Vulnerability
 
-Do not open a public GitHub issue.
+If you discover a security vulnerability in BuildIso, please follow **responsible disclosure**:
 
-Contact the maintainer privately through GitHub (direct message or private issue).
+1. **Do not open a public GitHub issue**, pull request, or discussion.
+2. **Report the issue privately** via:
+   * **Email:** `report@buildiso.com`
+   * **GitHub:** (https://github.com/BuildIso/BuildIso/security/advisories/new)[Private security advisory].
 
-## Provide:
+### Information to Include
 
-A clear description of the vulnerability
+To help us investigate efficiently, please include:
 
-Steps to reproduce the issue
+* A clear description of the vulnerability and affected component
+* Step-by-step instructions or a minimal proof of concept to reproduce the issue
+* Affected version(s) and operating system / architecture (e.g., `win-x64`, `linux-x64`, `osx-arm64`)
+* Potential impact (e.g., arbitrary file write, path traversal, privilege escalation, malformed ISO parsing)
+* Any suggested mitigation or patch, if available
 
-Affected version(s)
+---
 
-Potential impact
+## Handling of Security Issues
 
-The maintainer will acknowledge the report and begin investigation as soon as possible.
+When a vulnerability report is received:
 
-Handling of Security Issues
+1. **Acknowledgment:** The maintainer will acknowledge the report as soon as possible (typically within a few days).
+2. **Private Investigation:** The issue is reproduced and analyzed privately.
+3. **Fix & Testing:** A patch is prepared, tested against affected scenarios, and verified not to break reproducible builds.
+4. **Release:** A patched release is published via the official repository.
+5. **Advisory:** A concise security note may be added to the release notes / changelog.
 
-When a vulnerability is confirmed:
+Security issues are **not discussed publicly** until a fix has been released and users have had a reasonable opportunity to update.
 
-It is investigated privately.
-
-A fix is prepared and tested.
-
-A patched release is published.
-
-A short security advisory may be added to the release notes.
-
-Security issues are not discussed publicly until a fix is available.
+---
 
 ## Official Sources
 
-To ensure authenticity of BuildIso binaries, only download from:
+To guarantee the authenticity of BuildIso binaries and source code, download **only** from:
 
-Active repository: https://github.com/BuildIso/BuildIso
+| Channel | URL | Status |
+| :--- | :--- | :--- |
+| Active Repository | `https://github.com/BuildIso/BuildIso` | Active |
+| Official Website | `https://buildiso.com` | Official |
+| BuildIso Pro | `https://srcfrcg.itch.io/buildisopro` | Official |
+| Mirror | `https://srcfrcg.itch.io/buildiso` | Mirror (may host older versions) |
+| Archived Standard Edition Mirror | `https://github.com/htmluser-hub/BuildIso` | Archived / inactive |
 
-Archived mirror: https://github.com/htmluser-hub/BuildIso
+Any executable or archive obtained outside these sources should be considered **untrusted**.
 
-Official website: https://buildiso.com
+---
 
-Additional mirror: https://srcfrcg.itch.io/buildiso
- (may host older versions)
-Official Version of pro: https://srcfrcg.itch.io/buildisopro
+## Known Unauthorized / Blacklisted Sources
 
-Any executable obtained outside these sources should be considered untrusted.
+The following sources are **not affiliated with BuildIso** and must not be trusted:
 
-## Blacklist Sources
+* `Softonic`
+* `Descargatic`
+* `buildiso-crack.p....`
 
-Softonic
+If you encounter a new unauthorized mirror or lookalike domain, please report it to `report@buildiso.com`.
 
-Descargatic
+---
 
-## Integrity Verification
+## Integrity Verification (SHA-256)
 
-Each release includes an official SHA256 checksum. Developers should verify the integrity of downloaded binaries before execution.
+Each official release provides SHA-256 checksums for its assets. Always verify the checksum of a downloaded binary **before** executing it.
 
-Example (v2027.3 win64):
+Checksum for **`v2027.3` (`win64` only)**:
 
+```text
 sha256:f77eab1092a39a55845ffc478fb2794f63ec22279c43655748ddc9a63a10b7d2
+```
 
+For **`macOS x64`**, **`macOS arm64`**, and **`Linux x64`**, go to the **Releases** page on GitHub and check the `sha256` line listed next to each asset.
 
-If the hash does not match, do not run the file, to see for macOS x64, macOS amd64 and linux x64 go to release after check the line sha256 of assets on GitHub.
+### Quick Verification Commands
 
-**Administrator Privileges**
+* **Windows (PowerShell):**
+  ```powershell
+  Get-FileHash .\BuildIso.exe -Algorithm SHA256
+  ```
+* **Linux / macOS:**
+  ```bash
+  sha256sum BuildIso
+  # or on macOS:
+  shasum -a 256 BuildIso
+  ```
 
-BuildIso does not require **administrator** rights. Running the executable with elevated privileges is discouraged unless absolutely necessary for development or testing.
+If the computed hash does **not** match the official release checksum, **do not run the file** and report it to the maintainer.
 
-Unsafe Environments
+---
+
+## Administrator Privileges & Unsafe Environments
+
+BuildIso does **not** require administrator/root privileges. Running the executable with elevated privileges is discouraged unless strictly necessary for development or controlled testing.
 
 Avoid running BuildIso from:
 
-Protected system directories
+* Protected system directories (e.g., `C:\Windows`, `C:\Program Files`, `/usr`, `/etc`)
+* Unknown or untrusted machines
+* Shared environments without proper isolation
 
-Unknown or untrusted machines
+Prefer a dedicated, non-protected working directory (e.g., `C:\YourOS` on Windows).
 
-Shared environments without isolation
+---
 
-These practices reduce the risk of unintended access or privilege escalation.
+## Final Notes
 
-Final Notes
-
-This Security Policy ensures that BuildIso remains safe, transparent, and trustworthy for developers. By following responsible disclosure and verifying official sources, contributors help maintain the integrity of the project.
+This Security Policy helps keep BuildIso safe, transparent, and trustworthy. By following responsible disclosure, verifying official sources, and checking SHA-256 hashes, contributors and developers help protect the integrity of the project and its users.
