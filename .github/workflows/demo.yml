@@ -1,0 +1,99 @@
+name: BuildIso demo
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm qemu-system-x86 ffmpeg socat asciinema fonts-dejavu-core
+          curl -fsSL -o agg https://github.com/asciinema/agg/releases/download/v1.5.0/agg-x86_64-unknown-linux-gnu
+          chmod +x agg
+
+      - name: Download BuildIso
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo BuildIso/BuildIso --pattern BuildIso_linux-x64
+          chmod +x BuildIso_linux-x64
+
+      - name: Create Hello World project
+        run: |
+          mkdir -p demo/boot demo/iso
+          echo "Hello World!" > demo/iso/hello.txt
+          cat > boot.asm <<'ASM'
+          bits 16
+          org 0x7c00
+              xor ax, ax
+              mov ds, ax
+              mov ax, 3
+              int 0x10
+              xor bx, bx
+              mov si, msg
+              cld
+          print:
+              lodsb
+              test al, al
+              jz halt
+              mov ah, 0x0e
+              int 0x10
+              jmp print
+          halt:
+              cli
+              hlt
+              jmp halt
+          msg db "Hello World!", 0
+          times 510 - ($ - $$) db 0
+          dw 0xaa55
+          ASM
+          nasm -f bin boot.asm -o demo/boot/boot.bin
+
+      - name: Record BuildIso in the terminal
+        env:
+          TERM: xterm-256color
+        run: |
+          cat > build.sh <<'SH'
+          echo '$ BuildIso -p demo -o demo.iso --bios-only --no-prompt'
+          sleep 1
+          ./BuildIso_linux-x64 -p demo -o "$PWD/demo.iso" --bios-only --no-prompt --verbose
+          sleep 3
+          SH
+          asciinema rec --cols 100 --rows 30 -c "bash build.sh" build.cast
+          test -s demo.iso
+          ./agg build.cast build.gif
+
+      - name: Record the ISO booting in QEMU
+        run: |
+          mkdir frames
+          qemu-system-x86_64 -m 256 -cdrom demo.iso -boot d -display none -vga std \
+            -monitor unix:mon.sock,server,nowait &
+          QEMU_PID=$!
+          timeout 10 sh -c 'until [ -S mon.sock ]; do sleep 0.1; done'
+          for i in $(seq -f "%04g" 1 80); do
+            echo "screendump $PWD/frames/$i.ppm" | socat - UNIX-CONNECT:mon.sock > /dev/null
+            sleep 0.2
+          done
+          kill $QEMU_PID
+
+      - name: Create the video
+        run: |
+          FIT="scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p"
+          ffmpeg -i build.gif -vf "$FIT" -c:v libx264 build.mp4
+          ffmpeg -framerate 5 -i frames/%04d.ppm -vf "$FIT" -c:v libx264 boot.mp4
+          printf "file 'build.mp4'\nfile 'boot.mp4'\n" > list.txt
+          ffmpeg -f concat -i list.txt -c copy demo.mp4
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: buildiso-demo
+          path: |
+            demo.mp4
+            demo.iso
