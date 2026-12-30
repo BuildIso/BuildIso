@@ -112,9 +112,10 @@ For **`macOS x64`**, **`macOS arm64`**, and **`Linux x64`**, go to the **Release
   ```
 * **Linux / macOS:**
   ```bash
-  sha256sum BuildIso
+  sha256sum BuildIso_linux-x64
   # or on macOS:
-  shasum -a 256 BuildIso
+  shasum -a 256 BuildIso_macOS-arm64
+  shasum -a 256 BuildIso_macOS-x64
   ```
 
 If the computed hash does **not** match the official release checksum, **do not run the file** and report it to the maintainer.
