@@ -66,7 +66,7 @@ Use the table below to cross-check every URL you encounter before downloading or
 | Official Website | `https://buildiso.com` | Only official BuildIso site |
 | BuildIso Pro | `https://srcfrcg.itch.io/buildisopro` | Official page for BuildIso Pro |
 | Repository Mirror | `https://github.com/htmluser-hub/BuildIso` | Archived and inactive mirror |
-| Standard Edition Mirror | `https://srcfrcg.itch.io/buildiso` | Mirror listed on version `2026.1` |
+| Official Mirror | `https://srcfrcg.itch.io/buildiso` | Mirror listed on version `2026.1` |
 
 ### Channel Hygiene Practices
 
